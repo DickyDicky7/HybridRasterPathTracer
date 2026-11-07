@@ -133,6 +133,14 @@ class HybridRenderer:
 #       self.last_view_proj_matrix: typing.Optional[rr.Matrix44] = None
         self.last_camera_position: typing.Optional[tuple[float, float, float]] = None
 #       self.last_camera_position: typing.Optional[tuple[float, float, float]] = None
+        self.last_ray_base: typing.Optional[tuple[float, float, float]] = None
+#       self.last_ray_base: typing.Optional[tuple[float, float, float]] = None
+        self.last_pixel_delta_u: typing.Optional[tuple[float, float, float]] = None
+#       self.last_pixel_delta_u: typing.Optional[tuple[float, float, float]] = None
+        self.last_pixel_delta_v: typing.Optional[tuple[float, float, float]] = None
+#       self.last_pixel_delta_v: typing.Optional[tuple[float, float, float]] = None
+        self.was_restir_active: bool = False
+#       self.was_restir_active: bool = False
         self.is_scene_reset: bool = True
 #       self.is_scene_reset: bool = True
         self.render_mode: RenderMode = RenderMode.PATH_TRACE
@@ -174,8 +182,8 @@ class HybridRenderer:
 #           render_stages(vertex_file_name="hybrid_renderer_vs.slang", fragment_file_name="hybrid_renderer_fs.slang"),
             *[compute_stages(file_name=file_name) for file_name in (
 #           *[compute_stages(file_name=file_name) for file_name in (
-                "hybrid_shading_cs.slang", "nrc_gather_cs.slang", "nrc_train_cs.slang", "cloud_noise_cs.slang", "sky_clouds_bake_cs.slang",
-#               "hybrid_shading_cs.slang", "nrc_gather_cs.slang", "nrc_train_cs.slang", "cloud_noise_cs.slang", "sky_clouds_bake_cs.slang",
+                "restir_di_cs.slang", "hybrid_shading_cs.slang", "nrc_gather_cs.slang", "nrc_train_cs.slang", "cloud_noise_cs.slang", "sky_clouds_bake_cs.slang",
+#               "restir_di_cs.slang", "hybrid_shading_cs.slang", "nrc_gather_cs.slang", "nrc_train_cs.slang", "cloud_noise_cs.slang", "sky_clouds_bake_cs.slang",
                 "post_chromatic_aberration_cs.slang", "post_vignette_cs.slang", "post_tonemap_cs.slang", "post_fxaa_cs.slang",
 #               "post_chromatic_aberration_cs.slang", "post_vignette_cs.slang", "post_tonemap_cs.slang", "post_fxaa_cs.slang",
             )],
@@ -489,6 +497,9 @@ class HybridRenderer:
 #       # 3. Compute Shader (Shading Pass)
         # -----------------------------
 #       # -----------------------------
+        self.program_restir_di: ComputeProgram = ComputeProgram(device=self.device, shader_dir=self.shader_dir, file_name="restir_di_cs.slang")
+#       self.program_restir_di: ComputeProgram = ComputeProgram(device=self.device, shader_dir=self.shader_dir, file_name="restir_di_cs.slang")
+
         self.program_shading: ComputeProgram = ComputeProgram(device=self.device, shader_dir=self.shader_dir, file_name="hybrid_shading_cs.slang")
 #       self.program_shading: ComputeProgram = ComputeProgram(device=self.device, shader_dir=self.shader_dir, file_name="hybrid_shading_cs.slang")
 
@@ -650,14 +661,18 @@ class HybridRenderer:
         self.ssbo_radiance_cache: wgpu.GPUBuffer = self.create_buffer(data=np.zeros(cache_entry_count * cache_floats_per_entry, dtype=np.float32).tobytes(), label="radiance cache")
 #       self.ssbo_radiance_cache: wgpu.GPUBuffer = self.create_buffer(data=np.zeros(cache_entry_count * cache_floats_per_entry, dtype=np.float32).tobytes(), label="radiance cache")
 
-        # 4. Spatiotemporal ReSTIR Reservoirs Buffer (double-buffered: 2 frames)
-#       # 4. Spatiotemporal ReSTIR Reservoirs Buffer (double-buffered: 2 frames)
-        reservoir_floats_per_item: int = 20
-#       reservoir_floats_per_item: int = 20
+        # 4. Spatiotemporal ReSTIR Reservoirs Buffers (two 1-frame 32B/pixel buffers: persistent final + scratch temporal)
+#       # 4. Spatiotemporal ReSTIR Reservoirs Buffers (two 1-frame 32B/pixel buffers: persistent final + scratch temporal)
+        reservoir_floats_per_item: int = 8
+#       reservoir_floats_per_item: int = 8
         w_res, h_res = self.window_size
 #       w_res, h_res = self.window_size
-        self.ssbo_sample_reservoirs: wgpu.GPUBuffer = self.create_buffer(data=np.zeros(w_res * h_res * 2 * reservoir_floats_per_item, dtype=np.float32).tobytes(), label="restir reservoirs")
-#       self.ssbo_sample_reservoirs: wgpu.GPUBuffer = self.create_buffer(data=np.zeros(w_res * h_res * 2 * reservoir_floats_per_item, dtype=np.float32).tobytes(), label="restir reservoirs")
+        empty_reservoir_bytes: bytes = np.zeros(w_res * h_res * reservoir_floats_per_item, dtype=np.float32).tobytes()
+#       empty_reservoir_bytes: bytes = np.zeros(w_res * h_res * reservoir_floats_per_item, dtype=np.float32).tobytes()
+        self.ssbo_sample_reservoirs: wgpu.GPUBuffer = self.create_buffer(data=empty_reservoir_bytes, label="restir final reservoirs")
+#       self.ssbo_sample_reservoirs: wgpu.GPUBuffer = self.create_buffer(data=empty_reservoir_bytes, label="restir final reservoirs")
+        self.ssbo_restir_temporal_reservoirs: wgpu.GPUBuffer = self.create_buffer(data=empty_reservoir_bytes, label="restir temporal reservoirs")
+#       self.ssbo_restir_temporal_reservoirs: wgpu.GPUBuffer = self.create_buffer(data=empty_reservoir_bytes, label="restir temporal reservoirs")
 
         # 5. Neural Radiance Cache (NRC) Weights Buffer: 4556 floats total
 #       # 5. Neural Radiance Cache (NRC) Weights Buffer: 4556 floats total
@@ -830,6 +845,10 @@ class HybridRenderer:
 #           "cacheEntries": self.ssbo_radiance_cache,
             "sampleReservoirs": self.ssbo_sample_reservoirs,
 #           "sampleReservoirs": self.ssbo_sample_reservoirs,
+            "currentReservoirs": self.ssbo_sample_reservoirs,
+#           "currentReservoirs": self.ssbo_sample_reservoirs,
+            "previousReservoirs": self.ssbo_restir_temporal_reservoirs,
+#           "previousReservoirs": self.ssbo_restir_temporal_reservoirs,
             "neuralNetworkWeights": self.ssbo_nrc_weights,
 #           "neuralNetworkWeights": self.ssbo_nrc_weights,
             "nrcTrainingRecords": self.ssbo_nrc_training_records,
@@ -1444,10 +1463,14 @@ class HybridRenderer:
 #       # Flush reservoirs and cache
         w_res, h_res = self.window_size
 #       w_res, h_res = self.window_size
-        reservoir_floats_per_item: int = 20
-#       reservoir_floats_per_item: int = 20
-        self.device.queue.write_buffer(self.ssbo_sample_reservoirs, 0, np.zeros(w_res * h_res * 2 * reservoir_floats_per_item, dtype=np.float32).tobytes())
-#       self.device.queue.write_buffer(self.ssbo_sample_reservoirs, 0, np.zeros(w_res * h_res * 2 * reservoir_floats_per_item, dtype=np.float32).tobytes())
+        reservoir_floats_per_item: int = 8
+#       reservoir_floats_per_item: int = 8
+        empty_reservoir_bytes: bytes = np.zeros(w_res * h_res * reservoir_floats_per_item, dtype=np.float32).tobytes()
+#       empty_reservoir_bytes: bytes = np.zeros(w_res * h_res * reservoir_floats_per_item, dtype=np.float32).tobytes()
+        self.device.queue.write_buffer(self.ssbo_sample_reservoirs, 0, empty_reservoir_bytes)
+#       self.device.queue.write_buffer(self.ssbo_sample_reservoirs, 0, empty_reservoir_bytes)
+        self.device.queue.write_buffer(self.ssbo_restir_temporal_reservoirs, 0, empty_reservoir_bytes)
+#       self.device.queue.write_buffer(self.ssbo_restir_temporal_reservoirs, 0, empty_reservoir_bytes)
         cache_entry_count: int = 131072
 #       cache_entry_count: int = 131072
         cache_floats_per_entry: int = 12
@@ -1497,6 +1520,14 @@ class HybridRenderer:
 #       self.last_view_proj_matrix = None
         self.last_camera_position = None
 #       self.last_camera_position = None
+        self.last_ray_base = None
+#       self.last_ray_base = None
+        self.last_pixel_delta_u = None
+#       self.last_pixel_delta_u = None
+        self.last_pixel_delta_v = None
+#       self.last_pixel_delta_v = None
+        self.was_restir_active = False
+#       self.was_restir_active = False
         pass
 #       pass
 
@@ -2045,8 +2076,16 @@ class HybridRenderer:
 #       if self.last_view_proj_matrix is None:
             self.last_view_proj_matrix = current_view_proj
 #           self.last_view_proj_matrix = current_view_proj
-            self.last_camera_position = tuple(self.camera.look_from)
-#           self.last_camera_position = tuple(self.camera.look_from)
+            self.last_camera_position = (float(self.camera.look_from[0]), float(self.camera.look_from[1]), float(self.camera.look_from[2]))
+#           self.last_camera_position = (float(self.camera.look_from[0]), float(self.camera.look_from[1]), float(self.camera.look_from[2]))
+            self.last_ray_base = None
+#           self.last_ray_base = None
+            self.last_pixel_delta_u = None
+#           self.last_pixel_delta_u = None
+            self.last_pixel_delta_v = None
+#           self.last_pixel_delta_v = None
+            self.was_restir_active = False
+#           self.was_restir_active = False
 
         command_encoder: wgpu.GPUCommandEncoder = self.device.create_command_encoder(label="frame")
 #       command_encoder: wgpu.GPUCommandEncoder = self.device.create_command_encoder(label="frame")
@@ -2223,47 +2262,66 @@ class HybridRenderer:
         w, h = self.window_size
 #       w, h = self.window_size
 
-        # Manual Ray Construction Uniforms
-#       # Manual Ray Construction Uniforms
+        # Manual Ray Construction Uniforms (shared by ReSTIR DI passes and hybrid_shading_cs.slang)
+#       # Manual Ray Construction Uniforms (shared by ReSTIR DI passes and hybrid_shading_cs.slang)
+        cam_u, cam_v, cam_w = self.camera.get_basis_vectors()
+#       cam_u, cam_v, cam_w = self.camera.get_basis_vectors()
+
+        focal_length: float = rr.vector.length(self.camera.look_from - self.camera.look_at)
+#       focal_length: float = rr.vector.length(self.camera.look_from - self.camera.look_at)
+        # Use the camera's actual FOV: this was hardcoded to 60.0 and would silently desync
+#       # Use the camera's actual FOV: this was hardcoded to 60.0 and would silently desync
+        # the ray-traced primary rays from the rasterized G-Buffer if the FOV ever changed.
+#       # the ray-traced primary rays from the rasterized G-Buffer if the FOV ever changed.
+        tan_half_fovy: float = np.tan(np.deg2rad(self.camera.fov) / 2.0)
+#       tan_half_fovy: float = np.tan(np.deg2rad(self.camera.fov) / 2.0)
+        viewport_height: float = 2.0 * tan_half_fovy * focal_length
+#       viewport_height: float = 2.0 * tan_half_fovy * focal_length
+        viewport_width: float = viewport_height * self.aspect_ratio
+#       viewport_width: float = viewport_height * self.aspect_ratio
+
+        viewport_u: rr.Vector3 = cam_u * viewport_width
+#       viewport_u: rr.Vector3 = cam_u * viewport_width
+        viewport_v: rr.Vector3 = cam_v * viewport_height
+#       viewport_v: rr.Vector3 = cam_v * viewport_height
+
+        pixel_delta_u: rr.Vector3 = viewport_u / w
+#       pixel_delta_u: rr.Vector3 = viewport_u / w
+        pixel_delta_v: rr.Vector3 = viewport_v / h
+#       pixel_delta_v: rr.Vector3 = viewport_v / h
+
+        viewport_upper_left: rr.Vector3 = self.camera.look_from - (cam_w * focal_length) - (viewport_u / 2.0) - (viewport_v / 2.0)
+#       viewport_upper_left: rr.Vector3 = self.camera.look_from - (cam_w * focal_length) - (viewport_u / 2.0) - (viewport_v / 2.0)
+        pixel_00_coordinates: rr.Vector3 = viewport_upper_left + 0.5 * (pixel_delta_u + pixel_delta_v)
+#       pixel_00_coordinates: rr.Vector3 = viewport_upper_left + 0.5 * (pixel_delta_u + pixel_delta_v)
+        current_ray_base: rr.Vector3 = pixel_00_coordinates + (pixel_delta_u * jitter_x) + (pixel_delta_v * jitter_y) - self.camera.look_from
+#       current_ray_base: rr.Vector3 = pixel_00_coordinates + (pixel_delta_u * jitter_x) + (pixel_delta_v * jitter_y) - self.camera.look_from
+        pixel_00_tuple: tuple[float, float, float] = (float(pixel_00_coordinates[0]), float(pixel_00_coordinates[1]), float(pixel_00_coordinates[2]))
+#       pixel_00_tuple: tuple[float, float, float] = (float(pixel_00_coordinates[0]), float(pixel_00_coordinates[1]), float(pixel_00_coordinates[2]))
+        pixel_delta_u_tuple: tuple[float, float, float] = (float(pixel_delta_u[0]), float(pixel_delta_u[1]), float(pixel_delta_u[2]))
+#       pixel_delta_u_tuple: tuple[float, float, float] = (float(pixel_delta_u[0]), float(pixel_delta_u[1]), float(pixel_delta_u[2]))
+        pixel_delta_v_tuple: tuple[float, float, float] = (float(pixel_delta_v[0]), float(pixel_delta_v[1]), float(pixel_delta_v[2]))
+#       pixel_delta_v_tuple: tuple[float, float, float] = (float(pixel_delta_v[0]), float(pixel_delta_v[1]), float(pixel_delta_v[2]))
+        current_ray_base_tuple: tuple[float, float, float] = (float(current_ray_base[0]), float(current_ray_base[1]), float(current_ray_base[2]))
+#       current_ray_base_tuple: tuple[float, float, float] = (float(current_ray_base[0]), float(current_ray_base[1]), float(current_ray_base[2]))
+
+        if self.last_ray_base is None or self.last_pixel_delta_u is None or self.last_pixel_delta_v is None:
+#       if self.last_ray_base is None or self.last_pixel_delta_u is None or self.last_pixel_delta_v is None:
+            self.last_ray_base = current_ray_base_tuple
+#           self.last_ray_base = current_ray_base_tuple
+            self.last_pixel_delta_u = pixel_delta_u_tuple
+#           self.last_pixel_delta_u = pixel_delta_u_tuple
+            self.last_pixel_delta_v = pixel_delta_v_tuple
+#           self.last_pixel_delta_v = pixel_delta_v_tuple
+
         if "uPixel00Coordinates" in self.program_shading:
 #       if "uPixel00Coordinates" in self.program_shading:
-            cam_u, cam_v, cam_w = self.camera.get_basis_vectors()
-#           cam_u, cam_v, cam_w = self.camera.get_basis_vectors()
-
-            focal_length: float = rr.vector.length(self.camera.look_from - self.camera.look_at)
-#           focal_length: float = rr.vector.length(self.camera.look_from - self.camera.look_at)
-            # Use the camera's actual FOV: this was hardcoded to 60.0 and would silently desync
-#           # Use the camera's actual FOV: this was hardcoded to 60.0 and would silently desync
-            # the ray-traced primary rays from the rasterized G-Buffer if the FOV ever changed.
-#           # the ray-traced primary rays from the rasterized G-Buffer if the FOV ever changed.
-            tan_half_fovy: float = np.tan(np.deg2rad(self.camera.fov) / 2.0)
-#           tan_half_fovy: float = np.tan(np.deg2rad(self.camera.fov) / 2.0)
-            viewport_height: float = 2.0 * tan_half_fovy * focal_length
-#           viewport_height: float = 2.0 * tan_half_fovy * focal_length
-            viewport_width: float = viewport_height * self.aspect_ratio
-#           viewport_width: float = viewport_height * self.aspect_ratio
-
-            viewport_u: rr.Vector3 = cam_u * viewport_width
-#           viewport_u: rr.Vector3 = cam_u * viewport_width
-            viewport_v: rr.Vector3 = cam_v * viewport_height
-#           viewport_v: rr.Vector3 = cam_v * viewport_height
-
-            pixel_delta_u: rr.Vector3 = viewport_u / w
-#           pixel_delta_u: rr.Vector3 = viewport_u / w
-            pixel_delta_v: rr.Vector3 = viewport_v / h
-#           pixel_delta_v: rr.Vector3 = viewport_v / h
-
-            viewport_upper_left: rr.Vector3 = self.camera.look_from - (cam_w * focal_length) - (viewport_u / 2.0) - (viewport_v / 2.0)
-#           viewport_upper_left: rr.Vector3 = self.camera.look_from - (cam_w * focal_length) - (viewport_u / 2.0) - (viewport_v / 2.0)
-            pixel_00_coordinates: rr.Vector3 = viewport_upper_left + 0.5 * (pixel_delta_u + pixel_delta_v)
-#           pixel_00_coordinates: rr.Vector3 = viewport_upper_left + 0.5 * (pixel_delta_u + pixel_delta_v)
-
-            self.program_shading["uPixel00Coordinates"] = tuple(pixel_00_coordinates)
-#           self.program_shading["uPixel00Coordinates"] = tuple(pixel_00_coordinates)
-            self.program_shading["uPixelDeltaU"] = tuple(pixel_delta_u)
-#           self.program_shading["uPixelDeltaU"] = tuple(pixel_delta_u)
-            self.program_shading["uPixelDeltaV"] = tuple(pixel_delta_v)
-#           self.program_shading["uPixelDeltaV"] = tuple(pixel_delta_v)
+            self.program_shading["uPixel00Coordinates"] = pixel_00_tuple
+#           self.program_shading["uPixel00Coordinates"] = pixel_00_tuple
+            self.program_shading["uPixelDeltaU"] = pixel_delta_u_tuple
+#           self.program_shading["uPixelDeltaU"] = pixel_delta_u_tuple
+            self.program_shading["uPixelDeltaV"] = pixel_delta_v_tuple
+#           self.program_shading["uPixelDeltaV"] = pixel_delta_v_tuple
             self.program_shading["uJitter"] = (jitter_x, jitter_y)
 #           self.program_shading["uJitter"] = (jitter_x, jitter_y)
 
@@ -2424,6 +2482,93 @@ class HybridRenderer:
         shading_resources["textureAccum"] = texture_accum_target
 #       shading_resources["textureAccum"] = texture_accum_target
 
+        cam_pos_tuple: tuple[float, float, float] = (float(self.camera.look_from[0]), float(self.camera.look_from[1]), float(self.camera.look_from[2]))
+#       cam_pos_tuple: tuple[float, float, float] = (float(self.camera.look_from[0]), float(self.camera.look_from[1]), float(self.camera.look_from[2]))
+        restir_active: bool = self.is_restir_enabled and len(point_lights) > 0
+#       restir_active: bool = self.is_restir_enabled and len(point_lights) > 0
+        if restir_active:
+#       if restir_active:
+            self.ssbo_sample_reservoirs, self.ssbo_restir_temporal_reservoirs = self.ssbo_restir_temporal_reservoirs, self.ssbo_sample_reservoirs
+#           self.ssbo_sample_reservoirs, self.ssbo_restir_temporal_reservoirs = self.ssbo_restir_temporal_reservoirs, self.ssbo_sample_reservoirs
+            shader_resources["sampleReservoirs"] = self.ssbo_sample_reservoirs
+#           shader_resources["sampleReservoirs"] = self.ssbo_sample_reservoirs
+            shader_resources["currentReservoirs"] = self.ssbo_sample_reservoirs
+#           shader_resources["currentReservoirs"] = self.ssbo_sample_reservoirs
+            shader_resources["previousReservoirs"] = self.ssbo_restir_temporal_reservoirs
+#           shader_resources["previousReservoirs"] = self.ssbo_restir_temporal_reservoirs
+            shading_resources["sampleReservoirs"] = self.ssbo_sample_reservoirs
+#           shading_resources["sampleReservoirs"] = self.ssbo_sample_reservoirs
+            restir_gx: int = (w + 7) // 8
+#           restir_gx: int = (w + 7) // 8
+            restir_gy: int = (h + 7) // 8
+#           restir_gy: int = (h + 7) // 8
+            restir_reset: bool = self.is_scene_reset or (not self.was_restir_active)
+#           restir_reset: bool = self.is_scene_reset or (not self.was_restir_active)
+            num_lights: int = len(point_lights)
+#           num_lights: int = len(point_lights)
+            self.program_restir_di["uPointLightCount"] = num_lights
+#           self.program_restir_di["uPointLightCount"] = num_lights
+            cumulative_prob_restir: float = 0.0
+#           cumulative_prob_restir: float = 0.0
+            for i, light in enumerate(point_lights):
+#           for i, light in enumerate(point_lights):
+                power_r: float = get_light_power(light)
+#               power_r: float = get_light_power(light)
+                prob_r: float = power_r / total_power if total_power > 0.0 else 1.0 / num_lights
+#               prob_r: float = power_r / total_power if total_power > 0.0 else 1.0 / num_lights
+                cumulative_prob_restir += prob_r
+#               cumulative_prob_restir += prob_r
+                self.program_restir_di[f"uPointLights[{i}].position"] = light["position"]
+#               self.program_restir_di[f"uPointLights[{i}].position"] = light["position"]
+                self.program_restir_di[f"uPointLights[{i}].color"] = light["color"]
+#               self.program_restir_di[f"uPointLights[{i}].color"] = light["color"]
+                self.program_restir_di[f"uPointLights[{i}].radius"] = light["radius"]
+#               self.program_restir_di[f"uPointLights[{i}].radius"] = light["radius"]
+                self.program_restir_di[f"uPointLights[{i}].cdf"] = cumulative_prob_restir
+#               self.program_restir_di[f"uPointLights[{i}].cdf"] = cumulative_prob_restir
+                self.program_restir_di[f"uPointLights[{i}].pdf"] = prob_r
+#               self.program_restir_di[f"uPointLights[{i}].pdf"] = prob_r
+            self.program_restir_di["uCameraGlobalPosition"] = cam_pos_tuple
+#           self.program_restir_di["uCameraGlobalPosition"] = cam_pos_tuple
+            self.program_restir_di["uCurrentRayBase"] = current_ray_base_tuple
+#           self.program_restir_di["uCurrentRayBase"] = current_ray_base_tuple
+            self.program_restir_di["uPixelDeltaU"] = pixel_delta_u_tuple
+#           self.program_restir_di["uPixelDeltaU"] = pixel_delta_u_tuple
+            self.program_restir_di["uPixelDeltaV"] = pixel_delta_v_tuple
+#           self.program_restir_di["uPixelDeltaV"] = pixel_delta_v_tuple
+            self.program_restir_di["uResolution"] = (w, h)
+#           self.program_restir_di["uResolution"] = (w, h)
+            self.program_restir_di["uFrameCount"] = self.frame_count
+#           self.program_restir_di["uFrameCount"] = self.frame_count
+            self.program_restir_di["uCacheFrameCounter"] = self.cache_frame_counter
+#           self.program_restir_di["uCacheFrameCounter"] = self.cache_frame_counter
+            self.program_restir_di["uResetHistory"] = restir_reset
+#           self.program_restir_di["uResetHistory"] = restir_reset
+            self.program_restir_di["uRayConeTexelScale"] = float((2.0 * float(tan_half_fovy) / float(max(h, 1))) * float(self.texture_array_size) * 0.25)
+#           self.program_restir_di["uRayConeTexelScale"] = float((2.0 * float(tan_half_fovy) / float(max(h, 1))) * float(self.texture_array_size) * 0.25)
+            if self.last_view_proj_matrix is not None:
+#           if self.last_view_proj_matrix is not None:
+                self.program_restir_di.write("uPreviousTransformViewProjection", self.last_view_proj_matrix.astype(dtype=np.float32).tobytes())
+#               self.program_restir_di.write("uPreviousTransformViewProjection", self.last_view_proj_matrix.astype(dtype=np.float32).tobytes())
+            if self.last_camera_position is not None:
+#           if self.last_camera_position is not None:
+                self.program_restir_di["uPreviousCameraPosition"] = self.last_camera_position
+#               self.program_restir_di["uPreviousCameraPosition"] = self.last_camera_position
+            if self.last_ray_base is not None:
+#           if self.last_ray_base is not None:
+                self.program_restir_di["uPreviousRayBase"] = self.last_ray_base
+#               self.program_restir_di["uPreviousRayBase"] = self.last_ray_base
+            if self.last_pixel_delta_u is not None:
+#           if self.last_pixel_delta_u is not None:
+                self.program_restir_di["uPreviousPixelDeltaU"] = self.last_pixel_delta_u
+#               self.program_restir_di["uPreviousPixelDeltaU"] = self.last_pixel_delta_u
+            if self.last_pixel_delta_v is not None:
+#           if self.last_pixel_delta_v is not None:
+                self.program_restir_di["uPreviousPixelDeltaV"] = self.last_pixel_delta_v
+#               self.program_restir_di["uPreviousPixelDeltaV"] = self.last_pixel_delta_v
+            self.program_restir_di.run(command_encoder=command_encoder, resources=shader_resources, group_x=restir_gx, group_y=restir_gy, group_z=1)
+#           self.program_restir_di.run(command_encoder=command_encoder, resources=shader_resources, group_x=restir_gx, group_y=restir_gy, group_z=1)
+
         gx, gy = (w + 15) // 16, (h + 15) // 16
 #       gx, gy = (w + 15) // 16, (h + 15) // 16
         self.program_shading.run(command_encoder=command_encoder, resources=shading_resources, group_x=gx, group_y=gy, group_z=1)
@@ -2432,8 +2577,16 @@ class HybridRenderer:
 #       self.texture_accum = texture_accum_target
         self.last_view_proj_matrix = current_view_proj
 #       self.last_view_proj_matrix = current_view_proj
-        self.last_camera_position = tuple(self.camera.look_from)
-#       self.last_camera_position = tuple(self.camera.look_from)
+        self.last_camera_position = cam_pos_tuple
+#       self.last_camera_position = cam_pos_tuple
+        self.last_ray_base = current_ray_base_tuple
+#       self.last_ray_base = current_ray_base_tuple
+        self.last_pixel_delta_u = pixel_delta_u_tuple
+#       self.last_pixel_delta_u = pixel_delta_u_tuple
+        self.last_pixel_delta_v = pixel_delta_v_tuple
+#       self.last_pixel_delta_v = pixel_delta_v_tuple
+        self.was_restir_active = restir_active
+#       self.was_restir_active = restir_active
         self.is_scene_reset = False
 #       self.is_scene_reset = False
 
@@ -2621,6 +2774,14 @@ class HybridRenderer:
 #           self.last_view_proj_matrix = None
             self.last_camera_position = None
 #           self.last_camera_position = None
+            self.last_ray_base = None
+#           self.last_ray_base = None
+            self.last_pixel_delta_u = None
+#           self.last_pixel_delta_u = None
+            self.last_pixel_delta_v = None
+#           self.last_pixel_delta_v = None
+            self.was_restir_active = False
+#           self.was_restir_active = False
         pass
 #       pass
 

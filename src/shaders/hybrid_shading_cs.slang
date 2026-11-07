@@ -22,6 +22,8 @@
 //  // forward pass, shared with nrc_train_cs.slang so inference and training read the network the same way.
     import neural_radiance_cache;
 //  import neural_radiance_cache;
+    import restir_common;
+//  import restir_common;
 
     Texture2D<float4> textureGeometryGlobalPosition;
 //  Texture2D<float4> textureGeometryGlobalPosition;
@@ -126,46 +128,10 @@
     RWStructuredBuffer<RadianceCacheEntry> cacheEntries;
 //  RWStructuredBuffer<RadianceCacheEntry> cacheEntries;
 
-    // ReSTIR Spatiotemporal Reservoir Buffer (double-buffered: 2 frames)
-//  // ReSTIR Spatiotemporal Reservoir Buffer (double-buffered: 2 frames)
-    struct LightSample {
-//  struct LightSample {
-        float3 position;
-//      float3 position;
-        float padding1;
-//      float padding1;
-        float3 normal;
-//      float3 normal;
-        float padding2;
-//      float padding2;
-        float3 emission;
-//      float3 emission;
-        float probability_density;
-//      float probability_density;
-    };
-//  };
-
-    struct Reservoir {
-//  struct Reservoir {
-        LightSample selected_sample; // 48 bytes
-//      LightSample selected_sample; // 48 bytes
-        float sum_of_weights;        // 4 bytes | w_sum
-//      float sum_of_weights;        // 4 bytes | w_sum
-        float sample_count;          // 4 bytes | M
-//      float sample_count;          // 4 bytes | M
-        float contribution_weight;   // 4 bytes | W
-//      float contribution_weight;   // 4 bytes | W
-        float surface_depth;         // 4 bytes | hit distance
-//      float surface_depth;         // 4 bytes | hit distance
-        float3 surface_normal;         // 12 bytes| world normal
-//      float3 surface_normal;         // 12 bytes| world normal
-        uint rate_and_flags;         // 4 bytes | VRT rate class in the low bits, 0x80 marks an actively traced pixel
-//      uint rate_and_flags;         // 4 bytes | VRT rate class in the low bits, 0x80 marks an actively traced pixel
-    };
-//  };
-
-    RWStructuredBuffer<Reservoir> sampleReservoirs;
-//  RWStructuredBuffer<Reservoir> sampleReservoirs;
+    // Compact 32-byte final ReSTIR DI reservoirs written by restir_spatial_cs.slang (bound read-only here).
+//  // Compact 32-byte final ReSTIR DI reservoirs written by restir_spatial_cs.slang (bound read-only here).
+    StructuredBuffer<Reservoir> sampleReservoirs;
+//  StructuredBuffer<Reservoir> sampleReservoirs;
 
     // Neural Radiance Cache (NRC) Weights Buffer (4556 floats total)
 //  // Neural Radiance Cache (NRC) Weights Buffer (4556 floats total)
@@ -210,26 +176,6 @@
 
     uniform float uTime;
 //  uniform float uTime;
-    struct PointLight {
-//  struct PointLight {
-        float3 position; // light center in world space
-//      float3 position; // light center in world space
-        float radius; // sphere-light radius; the facing hemisphere area 2*PI*r*r drives the NEE solid-angle PDF
-//      float radius; // sphere-light radius; the facing hemisphere area 2*PI*r*r drives the NEE solid-angle PDF
-        float3 color; // emitted radiance (RGB), already scaled by the light's intensity
-//      float3 color; // emitted radiance (RGB), already scaled by the light's intensity
-        float cdf; // cumulative selection probability used to stochastically pick this light from the list
-//      float cdf; // cumulative selection probability used to stochastically pick this light from the list
-        float pdf; // probability of selecting this light, dividing out to keep the NEE estimator unbiased
-//      float pdf; // probability of selecting this light, dividing out to keep the NEE estimator unbiased
-        float padding; // explicit padding to satisfy std430 alignment after the vec3 + scalars
-//      float padding; // explicit padding to satisfy std430 alignment after the vec3 + scalars
-    };
-//  };
-    uniform int uPointLightCount;
-//  uniform int uPointLightCount;
-    uniform PointLight uPointLights[10];
-//  uniform PointLight uPointLights[10];
     uniform float3 uCameraGlobalPosition;
 //  uniform float3 uCameraGlobalPosition;
     uniform int uFrameCount;
@@ -263,12 +209,6 @@
 //  uniform int uVRTVisualize;
     uniform int2 uResolution;
 //  uniform int2 uResolution;
-    uniform float4x4 uPreviousTransformViewProjection;
-//  uniform float4x4 uPreviousTransformViewProjection;
-    uniform float3 uPreviousCameraPosition;
-//  uniform float3 uPreviousCameraPosition;
-    uniform int uResetHistory;
-//  uniform int uResetHistory;
     // The NRC input-domain normalisation (uNRCPositionOffset / uNRCPositionScale) and the workgroup-resident copy of
 //  // The NRC input-domain normalisation (uNRCPositionOffset / uNRCPositionScale) and the workgroup-resident copy of
     // the network's Exponential Moving Average weights belong to the imported neural_radiance_cache module.
@@ -1217,129 +1157,6 @@
 //      return heatColor;
     }
 //  }
-    LightSample generateLightSampleCandidate(float3 hitPoint) {
-//  LightSample generateLightSampleCandidate(float3 hitPoint) {
-        LightSample candidate;
-//      LightSample candidate;
-        candidate.position = float3(0.0);
-//      candidate.position = float3(0.0);
-        candidate.padding1 = 0.0;
-//      candidate.padding1 = 0.0;
-        candidate.normal = float3(0.0, 1.0, 0.0);
-//      candidate.normal = float3(0.0, 1.0, 0.0);
-        candidate.padding2 = 0.0;
-//      candidate.padding2 = 0.0;
-        candidate.emission = float3(0.0);
-//      candidate.emission = float3(0.0);
-        candidate.probability_density = 0.0;
-//      candidate.probability_density = 0.0;
-
-        if (uPointLightCount <= 0) return candidate;
-//      if (uPointLightCount <= 0) return candidate;
-
-        float lightSelectionRandom = rand();
-//      float lightSelectionRandom = rand();
-        int selectedLightIndex = max(0, uPointLightCount - 1);
-//      int selectedLightIndex = max(0, uPointLightCount - 1);
-        for (int lightSearchIndex = 0; lightSearchIndex < uPointLightCount; lightSearchIndex++) {
-//      for (int lightSearchIndex = 0; lightSearchIndex < uPointLightCount; lightSearchIndex++) {
-            if (lightSelectionRandom <= uPointLights[lightSearchIndex].cdf) {
-//          if (lightSelectionRandom <= uPointLights[lightSearchIndex].cdf) {
-                selectedLightIndex = lightSearchIndex;
-//              selectedLightIndex = lightSearchIndex;
-                break;
-//              break;
-            }
-//          }
-        }
-//      }
-
-        float3 lightPosition = uPointLights[selectedLightIndex].position;
-//      float3 lightPosition = uPointLights[selectedLightIndex].position;
-        float lightRadius = uPointLights[selectedLightIndex].radius;
-//      float lightRadius = uPointLights[selectedLightIndex].radius;
-        float lightPdf = uPointLights[selectedLightIndex].pdf;
-//      float lightPdf = uPointLights[selectedLightIndex].pdf;
-
-        float3 lightToSurfaceDirection = normalize(hitPoint - lightPosition);
-//      float3 lightToSurfaceDirection = normalize(hitPoint - lightPosition);
-        float3 lightSampleNormal = randomUnitVector();
-//      float3 lightSampleNormal = randomUnitVector();
-        if (dot(lightSampleNormal, lightToSurfaceDirection) < 0.0) lightSampleNormal = -lightSampleNormal;
-//      if (dot(lightSampleNormal, lightToSurfaceDirection) < 0.0) lightSampleNormal = -lightSampleNormal;
-        float3 sampledLightPoint = lightPosition + lightSampleNormal * lightRadius;
-//      float3 sampledLightPoint = lightPosition + lightSampleNormal * lightRadius;
-
-        float lightSurfaceArea = 2.0 * PI * lightRadius * lightRadius;
-//      float lightSurfaceArea = 2.0 * PI * lightRadius * lightRadius;
-        float pdfLightArea = lightPdf / max(lightSurfaceArea, 1.0e-5);
-//      float pdfLightArea = lightPdf / max(lightSurfaceArea, 1.0e-5);
-
-        candidate.position = sampledLightPoint;
-//      candidate.position = sampledLightPoint;
-        candidate.normal = lightSampleNormal;
-//      candidate.normal = lightSampleNormal;
-        candidate.emission = uPointLights[selectedLightIndex].color;
-//      candidate.emission = uPointLights[selectedLightIndex].color;
-        candidate.probability_density = pdfLightArea;
-//      candidate.probability_density = pdfLightArea;
-        return candidate;
-//      return candidate;
-    }
-//  }
-
-    float evaluateTargetPdf(LightSample lightSample, float3 hitPoint, float3 shadingNormal, float3 viewDirection, float3 albedo, float roughness, float metallic, float transmission) {
-//  float evaluateTargetPdf(LightSample lightSample, float3 hitPoint, float3 shadingNormal, float3 viewDirection, float3 albedo, float roughness, float metallic, float transmission) {
-        float3 toLight = lightSample.position - hitPoint;
-//      float3 toLight = lightSample.position - hitPoint;
-        float squaredDistance = dot(toLight, toLight);
-//      float squaredDistance = dot(toLight, toLight);
-        if (squaredDistance < 1.0e-6) return 0.0;
-//      if (squaredDistance < 1.0e-6) return 0.0;
-
-        float distanceToLight = sqrt(squaredDistance);
-//      float distanceToLight = sqrt(squaredDistance);
-        float3 lightDirection = toLight / distanceToLight;
-//      float3 lightDirection = toLight / distanceToLight;
-        float normalDotLight = max(0.0, dot(shadingNormal, lightDirection));
-//      float normalDotLight = max(0.0, dot(shadingNormal, lightDirection));
-        float lightNormalDotDirection = max(0.0, dot(lightSample.normal, -lightDirection));
-//      float lightNormalDotDirection = max(0.0, dot(lightSample.normal, -lightDirection));
-
-        if (normalDotLight > 0.0 && lightNormalDotDirection > 0.0) {
-//      if (normalDotLight > 0.0 && lightNormalDotDirection > 0.0) {
-            float unusedPdf;
-//          float unusedPdf;
-            float3 brdfValue = evalPrincipledBSDFAndPDF(-viewDirection, lightDirection, shadingNormal, albedo, roughness, metallic, transmission, unusedPdf);
-//          float3 brdfValue = evalPrincipledBSDFAndPDF(-viewDirection, lightDirection, shadingNormal, albedo, roughness, metallic, transmission, unusedPdf);
-            float3 targetColor = brdfValue * normalDotLight * lightSample.emission * (lightNormalDotDirection / squaredDistance);
-//          float3 targetColor = brdfValue * normalDotLight * lightSample.emission * (lightNormalDotDirection / squaredDistance);
-            return calculateLuminance(targetColor);
-//          return calculateLuminance(targetColor);
-        }
-//      }
-        return 0.0;
-//      return 0.0;
-    }
-//  }
-
-    void updateReservoirSample(inout Reservoir reservoir, LightSample candidate, float weight, float countMultiplier) {
-//  void updateReservoirSample(inout Reservoir reservoir, LightSample candidate, float weight, float countMultiplier) {
-        if (weight <= 0.0 || isnan(weight) || isinf(weight)) return;
-//      if (weight <= 0.0 || isnan(weight) || isinf(weight)) return;
-        reservoir.sum_of_weights += weight;
-//      reservoir.sum_of_weights += weight;
-        reservoir.sample_count += countMultiplier;
-//      reservoir.sample_count += countMultiplier;
-        if (rand() * reservoir.sum_of_weights < weight) {
-//      if (rand() * reservoir.sum_of_weights < weight) {
-            reservoir.selected_sample = candidate;
-//          reservoir.selected_sample = candidate;
-        }
-//      }
-    }
-//  }
-
     // Stochastic Importance Sampling: chooses a secondary ray direction by first stochastically picking a lobe — Fresnel-weighted specular, diffuse, or transmission — then sampling that lobe according to its matching BSDF PDF: GGX half-vectors for specular reflection and refraction, a cosine-weighted hemisphere for diffuse. Concentrating samples where the integrand is large minimizes Monte Carlo variance. It also resolves Walter-style microfacet refraction with a total-internal-reflection fallback, returns the path throughput f·cos θ / pdf folded into a single attenuation, and flags delta (perfectly specular/transmissive) bounces so the integrator skips Next Event Estimation on them.
 //  // Stochastic Importance Sampling: chooses a secondary ray direction by first stochastically picking a lobe — Fresnel-weighted specular, diffuse, or transmission — then sampling that lobe according to its matching BSDF PDF: GGX half-vectors for specular reflection and refraction, a cosine-weighted hemisphere for diffuse. Concentrating samples where the integrand is large minimizes Monte Carlo variance. It also resolves Walter-style microfacet refraction with a total-internal-reflection fallback, returns the path throughput f·cos θ / pdf folded into a single attenuation, and flags delta (perfectly specular/transmissive) bounces so the integrator skips Next Event Estimation on them.
     bool scatterPrincipled(Ray incomingRay, RayHitResult hitResult, Material material, float pathRoughnessFloor, out float3 outAlbedo, out float outRoughness, out float outMetallic, out float outTransmission, out float3 outShadingNormal, out float3 outEmission, out float3 outScatteredDirection, out float3 outAttenuation, out float outPdf, out bool outIsDelta) {
@@ -1506,6 +1323,10 @@
 
             shadingNormal = normalize(mul(tangentSpaceNormal, tangentToWorldMatrix));
 //          shadingNormal = normalize(mul(tangentSpaceNormal, tangentToWorldMatrix));
+        } else if (material.textureIndexNormal < -1.5) {
+//      } else if (material.textureIndexNormal < -1.5) {
+            shadingNormal = hitResult.hitSurfaceTangent;
+//          shadingNormal = hitResult.hitSurfaceTangent;
         }
 //      }
 
@@ -1910,8 +1731,6 @@
 //      float3 hitPoint = float3(0.0);
         bool lastSkippedNEE = false;
 //      bool lastSkippedNEE = false;
-        bool lastRanReSTIR = false;
-//      bool lastRanReSTIR = false;
         int diffuseBounceCount = 0;
 //      int diffuseBounceCount = 0;
 
@@ -1922,18 +1741,6 @@
 
             if (depth == 0) {
 //          if (depth == 0) {
-                if (uReSTIREnabled != 0) {
-//              if (uReSTIREnabled != 0) {
-                    uint totalPixels = uint(uResolution.x * uResolution.y);
-//                  uint totalPixels = uint(uResolution.x * uResolution.y);
-                    uint currentFrameOffset = (uCacheFrameCounter % 2u) * totalPixels;
-//                  uint currentFrameOffset = (uCacheFrameCounter % 2u) * totalPixels;
-                    uint pixelIndex = uint(pixelCoordinates.y * uResolution.x + pixelCoordinates.x);
-//                  uint pixelIndex = uint(pixelCoordinates.y * uResolution.x + pixelCoordinates.x);
-                    sampleReservoirs[currentFrameOffset + pixelIndex].sample_count = 0.0;
-//                  sampleReservoirs[currentFrameOffset + pixelIndex].sample_count = 0.0;
-                }
-//              }
                 // Hybrid Start: Fetch base surface properties from G-Buffer to avoid first-hit traversal overhead
 //              // Hybrid Start: Fetch base surface properties from G-Buffer to avoid first-hit traversal overhead
                 float4 sampleGlobalPosition = textureGeometryGlobalPosition.Load(int3(pixelCoordinates, 0));
@@ -2161,8 +1968,6 @@
 //              lastWasDelta = false;
                 lastSkippedNEE = false;
 //              lastSkippedNEE = false;
-                lastRanReSTIR = false;
-//              lastRanReSTIR = false;
                 // Counts as a diffuse bounce: a scattered path is already blurred enough that the
 //              // Counts as a diffuse bounce: a scattered path is already blurred enough that the
                 // Neural Radiance Cache may terminate it at the next surface.
@@ -2183,8 +1988,8 @@
 //              if (depth == 0 || lastWasDelta) {
                     accumulatedColor += attenuation * emittedRadiance;
 //                  accumulatedColor += attenuation * emittedRadiance;
-                } else if (!lastRanReSTIR) {
-//              } else if (!lastRanReSTIR) {
+                } else {
+//              } else {
                     float3 lightHitNormal = normalize((currentRay.origin + currentRay.direction * lightHit.distanceToHit) - uPointLights[lightHit.lightIndex].position);
 //                  float3 lightHitNormal = normalize((currentRay.origin + currentRay.direction * lightHit.distanceToHit) - uPointLights[lightHit.lightIndex].position);
                     float cosLightAngle = max(0.0, dot(lightHitNormal, -currentRay.direction));
@@ -2248,18 +2053,6 @@
 //          if (rayHitResult.hitTriangleIndex == -1) {
                 // Sky
 //              // Sky
-                if (depth == 0 && (uReSTIREnabled != 0)) {
-//              if (depth == 0 && (uReSTIREnabled != 0)) {
-                    uint totalPixels = uint(uResolution.x * uResolution.y);
-//                  uint totalPixels = uint(uResolution.x * uResolution.y);
-                    uint currentFrameOffset = (uCacheFrameCounter % 2u) * totalPixels;
-//                  uint currentFrameOffset = (uCacheFrameCounter % 2u) * totalPixels;
-                    uint pixelIndex = uint(pixelCoordinates.y * uResolution.x + pixelCoordinates.x);
-//                  uint pixelIndex = uint(pixelCoordinates.y * uResolution.x + pixelCoordinates.x);
-                    sampleReservoirs[currentFrameOffset + pixelIndex].sample_count = 0.0;
-//                  sampleReservoirs[currentFrameOffset + pixelIndex].sample_count = 0.0;
-                }
-//              }
                 // Directly visible sky (camera ray, or a chain of perfect mirrors/glass) marches the cloud
 //              // Directly visible sky (camera ray, or a chain of perfect mirrors/glass) marches the cloud
                 // layer live at full resolution; blurrier bounces read the baked layer instead.
@@ -2392,16 +2185,12 @@
 //                                && metallic < 0.99 && transmission < 0.01 && roughness >= 0.05;
             bool skipNEE = isSpecularDelta || nrcTerminatesPath;
 //          bool skipNEE = isSpecularDelta || nrcTerminatesPath;
-            bool ranReSTIR = false;
-//          bool ranReSTIR = false;
-            // Gate on the texture-resolved metallic, not material.metallic: the raw scalar is a 1.0
-//          // Gate on the texture-resolved metallic, not material.metallic: the raw scalar is a 1.0
-            // placeholder on every material that carries a metallic map, which would switch ReSTIR
-//          // placeholder on every material that carries a metallic map, which would switch ReSTIR
-            // off across most of the scene.
-//          // off across most of the scene.
-            bool executeReSTIR = (uReSTIREnabled != 0) && (uPointLightCount > 0) && (depth == 0) && !isSpecularDelta && metallic < 0.99 && transmission < 0.01;
-//          bool executeReSTIR = (uReSTIREnabled != 0) && (uPointLightCount > 0) && (depth == 0) && !isSpecularDelta && metallic < 0.99 && transmission < 0.01;
+            // Run ReSTIR DI on all non-delta opaque primary surfaces (including glossy/rough metals),
+//          // Run ReSTIR DI on all non-delta opaque primary surfaces (including glossy/rough metals),
+            // paired with complementary Power-Heuristic BSDF MIS at bounce 1.
+//          // paired with complementary Power-Heuristic BSDF MIS at bounce 1.
+            bool executeReSTIR = (depth == 0) && (uReSTIREnabled != 0) && (uPointLightCount > 0) && !isSpecularDelta && (transmission <= 0.0);
+//          bool executeReSTIR = (depth == 0) && (uReSTIREnabled != 0) && (uPointLightCount > 0) && !isSpecularDelta && (transmission <= 0.0);
 
             // Variable Rate Tracing rate class for this pixel, and whether it owns the ray this frame.
 //          // Variable Rate Tracing rate class for this pixel, and whether it owns the ray this frame.
@@ -2439,213 +2228,28 @@
 //          }
             if (executeReSTIR) {
 //          if (executeReSTIR) {
-                uint totalPixels = uint(uResolution.x * uResolution.y);
-//              uint totalPixels = uint(uResolution.x * uResolution.y);
-                uint currentFrameOffset = (uCacheFrameCounter % 2u) * totalPixels;
-//              uint currentFrameOffset = (uCacheFrameCounter % 2u) * totalPixels;
-                uint previousFrameOffset = ((uCacheFrameCounter + 1u) % 2u) * totalPixels;
-//              uint previousFrameOffset = ((uCacheFrameCounter + 1u) % 2u) * totalPixels;
                 uint pixelIndex = uint(pixelCoordinates.y * uResolution.x + pixelCoordinates.x);
 //              uint pixelIndex = uint(pixelCoordinates.y * uResolution.x + pixelCoordinates.x);
-
-
-                Reservoir pixelReservoir;
-//              Reservoir pixelReservoir;
-                pixelReservoir.sum_of_weights = 0.0;
-//              pixelReservoir.sum_of_weights = 0.0;
-                pixelReservoir.sample_count = 0.0;
-//              pixelReservoir.sample_count = 0.0;
-                pixelReservoir.contribution_weight = 0.0;
-//              pixelReservoir.contribution_weight = 0.0;
-                pixelReservoir.surface_depth = rayHitResult.hitDistance;
-//              pixelReservoir.surface_depth = rayHitResult.hitDistance;
-                pixelReservoir.surface_normal = rayHitResult.hitSurfaceNormal;
-//              pixelReservoir.surface_normal = rayHitResult.hitSurfaceNormal;
-                pixelReservoir.rate_and_flags = vrtRate | (isActiveTrace ? 0x80u : 0u);
-//              pixelReservoir.rate_and_flags = vrtRate | (isActiveTrace ? 0x80u : 0u);
-                pixelReservoir.selected_sample.position = float3(0.0);
-//              pixelReservoir.selected_sample.position = float3(0.0);
-                pixelReservoir.selected_sample.padding1 = 0.0;
-//              pixelReservoir.selected_sample.padding1 = 0.0;
-                pixelReservoir.selected_sample.normal = float3(0.0, 1.0, 0.0);
-//              pixelReservoir.selected_sample.normal = float3(0.0, 1.0, 0.0);
-                pixelReservoir.selected_sample.padding2 = 0.0;
-//              pixelReservoir.selected_sample.padding2 = 0.0;
-                pixelReservoir.selected_sample.emission = float3(0.0);
-//              pixelReservoir.selected_sample.emission = float3(0.0);
-                pixelReservoir.selected_sample.probability_density = 0.0;
-//              pixelReservoir.selected_sample.probability_density = 0.0;
-
-                float3 viewDirection = -currentRay.direction;
-//              float3 viewDirection = -currentRay.direction;
-
-                // Step 1: Initial Local Candidate Generation (only for the pixel that owns this frame's ray)
-//              // Step 1: Initial Local Candidate Generation (only for the pixel that owns this frame's ray)
-                if (isActiveTrace) {
-//              if (isActiveTrace) {
-                    LightSample candidate = generateLightSampleCandidate(hitPoint);
-//                  LightSample candidate = generateLightSampleCandidate(hitPoint);
-                    float targetPdfCandidate = evaluateTargetPdf(candidate, hitPoint, shadingNormal, viewDirection, albedo, roughness, metallic, transmission);
-//                  float targetPdfCandidate = evaluateTargetPdf(candidate, hitPoint, shadingNormal, viewDirection, albedo, roughness, metallic, transmission);
-                    float candidateWeight = (candidate.probability_density > 0.0) ? (targetPdfCandidate / candidate.probability_density) : 0.0;
-//                  float candidateWeight = (candidate.probability_density > 0.0) ? (targetPdfCandidate / candidate.probability_density) : 0.0;
-                    updateReservoirSample(pixelReservoir, candidate, candidateWeight, 1.0);
-//                  updateReservoirSample(pixelReservoir, candidate, candidateWeight, 1.0);
-                }
-//              }
-
-                // Step 2: Spatiotemporal Reuse
-//              // Step 2: Spatiotemporal Reuse
-                if (uCacheFrameCounter > 1u && (uResetHistory == 0)) {
-//              if (uCacheFrameCounter > 1u && (uResetHistory == 0)) {
-                    float4 prevClipPos = mul(uPreviousTransformViewProjection, float4(hitPoint, 1.0));
-//                  float4 prevClipPos = mul(uPreviousTransformViewProjection, float4(hitPoint, 1.0));
-                    if (prevClipPos.w > 0.0) {
-//                  if (prevClipPos.w > 0.0) {
-                        float3 prevNdc = prevClipPos.xyz / prevClipPos.w;
-//                      float3 prevNdc = prevClipPos.xyz / prevClipPos.w;
-                        float2 prevScreenUv = prevNdc.xy * 0.5 + 0.5;
-//                      float2 prevScreenUv = prevNdc.xy * 0.5 + 0.5;
-                        int2 prevPixelCoord = int2(prevScreenUv * float2(uResolution));
-//                      int2 prevPixelCoord = int2(prevScreenUv * float2(uResolution));
-                        if (prevPixelCoord.x >= 0 && prevPixelCoord.x < uResolution.x && prevPixelCoord.y >= 0 && prevPixelCoord.y < uResolution.y) {
-//                      if (prevPixelCoord.x >= 0 && prevPixelCoord.x < uResolution.x && prevPixelCoord.y >= 0 && prevPixelCoord.y < uResolution.y) {
-                            uint prevPixelIndex = uint(prevPixelCoord.y * uResolution.x + prevPixelCoord.x);
-//                          uint prevPixelIndex = uint(prevPixelCoord.y * uResolution.x + prevPixelCoord.x);
-                            Reservoir previousReservoir = sampleReservoirs[previousFrameOffset + prevPixelIndex];
-//                          Reservoir previousReservoir = sampleReservoirs[previousFrameOffset + prevPixelIndex];
-                            if (previousReservoir.sample_count > 0.0) {
-//                          if (previousReservoir.sample_count > 0.0) {
-                                float prevHitDistance = length(hitPoint - uPreviousCameraPosition);
-//                              float prevHitDistance = length(hitPoint - uPreviousCameraPosition);
-                                float depthDiff = abs(previousReservoir.surface_depth - prevHitDistance) / max(prevHitDistance, 1.0e-4);
-//                              float depthDiff = abs(previousReservoir.surface_depth - prevHitDistance) / max(prevHitDistance, 1.0e-4);
-                                float normalDot = dot(previousReservoir.surface_normal, rayHitResult.hitSurfaceNormal);
-//                              float normalDot = dot(previousReservoir.surface_normal, rayHitResult.hitSurfaceNormal);
-                                if (depthDiff < 0.1 && normalDot > 0.9) {
-//                              if (depthDiff < 0.1 && normalDot > 0.9) {
-                                    // Pixels that skipped their own trace this frame are allowed a longer history.
-//                                  // Pixels that skipped their own trace this frame are allowed a longer history.
-                                    float maxHistoryM = isActiveTrace ? 20.0 : 30.0;
-//                                  float maxHistoryM = isActiveTrace ? 20.0 : 30.0;
-                                    previousReservoir.sample_count = min(previousReservoir.sample_count, maxHistoryM);
-//                                  previousReservoir.sample_count = min(previousReservoir.sample_count, maxHistoryM);
-                                    float targetPdfTemporal = evaluateTargetPdf(previousReservoir.selected_sample, hitPoint, shadingNormal, viewDirection, albedo, roughness, metallic, transmission);
-//                                  float targetPdfTemporal = evaluateTargetPdf(previousReservoir.selected_sample, hitPoint, shadingNormal, viewDirection, albedo, roughness, metallic, transmission);
-                                    updateReservoirSample(pixelReservoir, previousReservoir.selected_sample, targetPdfTemporal * previousReservoir.contribution_weight * previousReservoir.sample_count, previousReservoir.sample_count);
-//                                  updateReservoirSample(pixelReservoir, previousReservoir.selected_sample, targetPdfTemporal * previousReservoir.contribution_weight * previousReservoir.sample_count, previousReservoir.sample_count);
-                                }
-//                              }
-                            }
-//                          }
-                        }
-//                      }
-                    }
-//                  }
-
-                    // Spatial reuse compensates for the missing local candidate on non-traced pixels.
-//                  // Spatial reuse compensates for the missing local candidate on non-traced pixels.
-                    int spatialTapCount = isActiveTrace ? 3 : 5;
-//                  int spatialTapCount = isActiveTrace ? 3 : 5;
-                    for (int tap = 0; tap < spatialTapCount; tap++) {
-//                  for (int tap = 0; tap < spatialTapCount; tap++) {
-                        float radius = sqrt(rand()) * 30.0;
-//                      float radius = sqrt(rand()) * 30.0;
-                        float theta = rand() * TWO_PI;
-//                      float theta = rand() * TWO_PI;
-                        int neighborX = clamp(pixelCoordinates.x + int(radius * cos(theta)), 0, uResolution.x - 1);
-//                      int neighborX = clamp(pixelCoordinates.x + int(radius * cos(theta)), 0, uResolution.x - 1);
-                        int neighborY = clamp(pixelCoordinates.y + int(radius * sin(theta)), 0, uResolution.y - 1);
-//                      int neighborY = clamp(pixelCoordinates.y + int(radius * sin(theta)), 0, uResolution.y - 1);
-                        uint neighborIndex = uint(neighborY * uResolution.x + neighborX);
-//                      uint neighborIndex = uint(neighborY * uResolution.x + neighborX);
-                        Reservoir spatialReservoir = sampleReservoirs[previousFrameOffset + neighborIndex];
-//                      Reservoir spatialReservoir = sampleReservoirs[previousFrameOffset + neighborIndex];
-                        if (spatialReservoir.sample_count > 0.0) {
-//                      if (spatialReservoir.sample_count > 0.0) {
-                            float depthDiff = abs(spatialReservoir.surface_depth - rayHitResult.hitDistance) / max(rayHitResult.hitDistance, 1.0e-4);
-//                          float depthDiff = abs(spatialReservoir.surface_depth - rayHitResult.hitDistance) / max(rayHitResult.hitDistance, 1.0e-4);
-                            float normalDot = dot(spatialReservoir.surface_normal, rayHitResult.hitSurfaceNormal);
-//                          float normalDot = dot(spatialReservoir.surface_normal, rayHitResult.hitSurfaceNormal);
-                            if (depthDiff < 0.1 && normalDot > 0.9) {
-//                          if (depthDiff < 0.1 && normalDot > 0.9) {
-                                spatialReservoir.sample_count = min(spatialReservoir.sample_count, 20.0);
-//                              spatialReservoir.sample_count = min(spatialReservoir.sample_count, 20.0);
-                                float targetPdfSpatial = evaluateTargetPdf(spatialReservoir.selected_sample, hitPoint, shadingNormal, viewDirection, albedo, roughness, metallic, transmission);
-//                              float targetPdfSpatial = evaluateTargetPdf(spatialReservoir.selected_sample, hitPoint, shadingNormal, viewDirection, albedo, roughness, metallic, transmission);
-                                updateReservoirSample(pixelReservoir, spatialReservoir.selected_sample, targetPdfSpatial * spatialReservoir.contribution_weight * spatialReservoir.sample_count, spatialReservoir.sample_count);
-//                              updateReservoirSample(pixelReservoir, spatialReservoir.selected_sample, targetPdfSpatial * spatialReservoir.contribution_weight * spatialReservoir.sample_count, spatialReservoir.sample_count);
-                            }
-//                          }
-                        }
-//                      }
-                    }
-//                  }
-                }
-//              }
-
-                // Fallback candidate: a non-traced pixel with no usable history would otherwise stay black.
-//              // Fallback candidate: a non-traced pixel with no usable history would otherwise stay black.
-                if (pixelReservoir.sample_count == 0.0) {
-//              if (pixelReservoir.sample_count == 0.0) {
-                    LightSample fallbackCandidate = generateLightSampleCandidate(hitPoint);
-//                  LightSample fallbackCandidate = generateLightSampleCandidate(hitPoint);
-                    float targetPdfFallback = evaluateTargetPdf(fallbackCandidate, hitPoint, shadingNormal, viewDirection, albedo, roughness, metallic, transmission);
-//                  float targetPdfFallback = evaluateTargetPdf(fallbackCandidate, hitPoint, shadingNormal, viewDirection, albedo, roughness, metallic, transmission);
-                    float fallbackWeight = (fallbackCandidate.probability_density > 0.0) ? (targetPdfFallback / fallbackCandidate.probability_density) : 0.0;
-//                  float fallbackWeight = (fallbackCandidate.probability_density > 0.0) ? (targetPdfFallback / fallbackCandidate.probability_density) : 0.0;
-                    updateReservoirSample(pixelReservoir, fallbackCandidate, fallbackWeight, 1.0);
-//                  updateReservoirSample(pixelReservoir, fallbackCandidate, fallbackWeight, 1.0);
-                }
-//              }
-
-                // Step 3: Finalize Weights
-//              // Step 3: Finalize Weights
-                float targetPdfFinal = evaluateTargetPdf(pixelReservoir.selected_sample, hitPoint, shadingNormal, viewDirection, albedo, roughness, metallic, transmission);
-//              float targetPdfFinal = evaluateTargetPdf(pixelReservoir.selected_sample, hitPoint, shadingNormal, viewDirection, albedo, roughness, metallic, transmission);
-                float denom = pixelReservoir.sample_count * targetPdfFinal;
-//              float denom = pixelReservoir.sample_count * targetPdfFinal;
-                pixelReservoir.contribution_weight = (denom > 0.0) ? (pixelReservoir.sum_of_weights / denom) : 0.0;
-//              pixelReservoir.contribution_weight = (denom > 0.0) ? (pixelReservoir.sum_of_weights / denom) : 0.0;
-                // Quarantine non-finite weights before the reservoir is published. A NaN here would be
-//              // Quarantine non-finite weights before the reservoir is published. A NaN here would be
-                // written into the buffer, then picked up by every neighbour that samples this pixel as a
-//              // written into the buffer, then picked up by every neighbour that samples this pixel as a
-                // spatial tap, and the NaN guard at the end of computeMain() would black out the whole spread.
-//              // spatial tap, and the NaN guard at the end of computeMain() would black out the whole spread.
-                // Zeroing sample_count is what makes the next frame skip this entry outright.
-//              // Zeroing sample_count is what makes the next frame skip this entry outright.
-                if (isnan(pixelReservoir.sum_of_weights) || isinf(pixelReservoir.sum_of_weights)
-//              if (isnan(pixelReservoir.sum_of_weights) || isinf(pixelReservoir.sum_of_weights)
-                 || isnan(pixelReservoir.contribution_weight) || isinf(pixelReservoir.contribution_weight)) {
-//               || isnan(pixelReservoir.contribution_weight) || isinf(pixelReservoir.contribution_weight)) {
-                    pixelReservoir.sum_of_weights = 0.0;
-//                  pixelReservoir.sum_of_weights = 0.0;
-                    pixelReservoir.contribution_weight = 0.0;
-//                  pixelReservoir.contribution_weight = 0.0;
-                    pixelReservoir.sample_count = 0.0;
-//                  pixelReservoir.sample_count = 0.0;
-                }
-//              }
-                sampleReservoirs[currentFrameOffset + pixelIndex] = pixelReservoir;
-//              sampleReservoirs[currentFrameOffset + pixelIndex] = pixelReservoir;
-
-                // Step 4: Resolve Visibility & Direct Illumination
-//              // Step 4: Resolve Visibility & Direct Illumination
-                if (targetPdfFinal > 0.0) {
-//              if (targetPdfFinal > 0.0) {
-                    float3 toLight = pixelReservoir.selected_sample.position - hitPoint;
-//                  float3 toLight = pixelReservoir.selected_sample.position - hitPoint;
-                    float distanceToLight = length(toLight);
-//                  float distanceToLight = length(toLight);
-                    float3 lightDirection = toLight / max(distanceToLight, 1.0e-4);
-//                  float3 lightDirection = toLight / max(distanceToLight, 1.0e-4);
-                    float surfaceCosine = max(0.0, dot(shadingNormal, lightDirection));
-//                  float surfaceCosine = max(0.0, dot(shadingNormal, lightDirection));
-                    float lightCosine = max(0.0, dot(pixelReservoir.selected_sample.normal, -lightDirection));
-//                  float lightCosine = max(0.0, dot(pixelReservoir.selected_sample.normal, -lightDirection));
-                    if (surfaceCosine > 0.0 && lightCosine > 0.0 && dot(rayHitResult.hitSurfaceNormal, lightDirection) > 0.0) {
-//                  if (surfaceCosine > 0.0 && lightCosine > 0.0 && dot(rayHitResult.hitSurfaceNormal, lightDirection) > 0.0) {
+                Reservoir resolvedReservoir = sampleReservoirs[pixelIndex];
+//              Reservoir resolvedReservoir = sampleReservoirs[pixelIndex];
+                int finalLightIdx = unpackReservoirLightIndex(resolvedReservoir.light_and_count);
+//              int finalLightIdx = unpackReservoirLightIndex(resolvedReservoir.light_and_count);
+                float finalContributionWeight = resolvedReservoir.contribution_weight;
+//              float finalContributionWeight = resolvedReservoir.contribution_weight;
+                if (finalLightIdx >= 0 && finalContributionWeight > 0.0) {
+//              if (finalLightIdx >= 0 && finalContributionWeight > 0.0) {
+                    float3 finalLightNormal = unpackOctSnorm16x2(resolvedReservoir.packed_light_normal);
+//                  float3 finalLightNormal = unpackOctSnorm16x2(resolvedReservoir.packed_light_normal);
+                    ReSTIRSurface primarySurface = buildReSTIRSurface(hitPoint, shadingNormal, rayHitResult.hitSurfaceNormal, -currentRay.direction, albedo, roughness, metallic);
+//                  ReSTIRSurface primarySurface = buildReSTIRSurface(hitPoint, shadingNormal, rayHitResult.hitSurfaceNormal, -currentRay.direction, albedo, roughness, metallic);
+                    float3 lightDirection;
+//                  float3 lightDirection;
+                    float distanceToLight;
+//                  float distanceToLight;
+                    float3 unshadowedIntegrand = evaluateReSTIRSurfaceIntegrand(primarySurface, finalLightIdx, finalLightNormal, lightDirection, distanceToLight);
+//                  float3 unshadowedIntegrand = evaluateReSTIRSurfaceIntegrand(primarySurface, finalLightIdx, finalLightNormal, lightDirection, distanceToLight);
+                    if (distanceToLight > EPSILON_OFFSET && any(unshadowedIntegrand > float3(0.0))) {
+//                  if (distanceToLight > EPSILON_OFFSET && any(unshadowedIntegrand > float3(0.0))) {
                         Ray shadowRay;
 //                      Ray shadowRay;
                         shadowRay.origin = hitPoint;
@@ -2658,19 +2262,10 @@
 //                      shadowInterval.min = EPSILON_OFFSET;
                         shadowInterval.max = distanceToLight - EPSILON_OFFSET;
 //                      shadowInterval.max = distanceToLight - EPSILON_OFFSET;
-
                         if (!traverseBVHAnyHit(shadowRay, shadowInterval)) {
 //                      if (!traverseBVHAnyHit(shadowRay, shadowInterval)) {
-                            float unusedPdf;
-//                          float unusedPdf;
-                            float3 bsdfValue = evalPrincipledBSDFAndPDF(currentRay.direction, lightDirection, shadingNormal, albedo, roughness, metallic, transmission, unusedPdf);
-//                          float3 bsdfValue = evalPrincipledBSDFAndPDF(currentRay.direction, lightDirection, shadingNormal, albedo, roughness, metallic, transmission, unusedPdf);
-                            float3 directLight = bsdfValue * surfaceCosine * pixelReservoir.selected_sample.emission * (lightCosine / max(distanceToLight * distanceToLight, 1.0e-4)) * pixelReservoir.contribution_weight;
-//                          float3 directLight = bsdfValue * surfaceCosine * pixelReservoir.selected_sample.emission * (lightCosine / max(distanceToLight * distanceToLight, 1.0e-4)) * pixelReservoir.contribution_weight;
-                            // Media shadowing enters at resolve only: the target pdf stays visibility-free,
-//                          // Media shadowing enters at resolve only: the target pdf stays visibility-free,
-                            // exactly like the BVH occlusion test above.
-//                          // exactly like the BVH occlusion test above.
+                            float3 directLight = unshadowedIntegrand * finalContributionWeight;
+//                          float3 directLight = unshadowedIntegrand * finalContributionWeight;
                             directLight *= estimateMediumTransmittance<ShadingRandom>(hitPoint, lightDirection, distanceToLight);
 //                          directLight *= estimateMediumTransmittance<ShadingRandom>(hitPoint, lightDirection, distanceToLight);
                             directLight = min(directLight, float3(NEE_DIRECT_LIGHT_CLAMP));
@@ -2685,21 +2280,8 @@
 //                  }
                 }
 //              }
-
                 skipNEE = true;
 //              skipNEE = true;
-                ranReSTIR = true;
-//              ranReSTIR = true;
-            } else if (depth == 0 && (uReSTIREnabled != 0)) {
-//          } else if (depth == 0 && (uReSTIREnabled != 0)) {
-                uint totalPixels = uint(uResolution.x * uResolution.y);
-//              uint totalPixels = uint(uResolution.x * uResolution.y);
-                uint currentFrameOffset = (uCacheFrameCounter % 2u) * totalPixels;
-//              uint currentFrameOffset = (uCacheFrameCounter % 2u) * totalPixels;
-                uint pixelIndex = uint(pixelCoordinates.y * uResolution.x + pixelCoordinates.x);
-//              uint pixelIndex = uint(pixelCoordinates.y * uResolution.x + pixelCoordinates.x);
-                sampleReservoirs[currentFrameOffset + pixelIndex].sample_count = 0.0;
-//              sampleReservoirs[currentFrameOffset + pixelIndex].sample_count = 0.0;
             }
 //          }
 
@@ -2904,8 +2486,6 @@
 //          }
             lastSkippedNEE = isSpecularDelta;
 //          lastSkippedNEE = isSpecularDelta;
-            lastRanReSTIR = ranReSTIR;
-//          lastRanReSTIR = ranReSTIR;
         }
 //      }
 
