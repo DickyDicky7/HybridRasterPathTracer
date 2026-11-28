@@ -298,10 +298,10 @@
 //  }
     void initRNG(float2 pixel) {
 //  void initRNG(float2 pixel) {
-        // Use float coordinates and wang_hash for better random distribution
-//      // Use float coordinates and wang_hash for better random distribution
-        seed = uint(pixel.x * 1973.0 + pixel.y * 9277.0) + uint(uFrameCount) * 26699u;
-//      seed = uint(pixel.x * 1973.0 + pixel.y * 9277.0) + uint(uFrameCount) * 26699u;
+        // Use float coordinates, wang_hash, and monotonic uCacheFrameCounter so camera motion does not freeze RNG on frame 1
+//      // Use float coordinates, wang_hash, and monotonic uCacheFrameCounter so camera motion does not freeze RNG on frame 1
+        seed = uint(pixel.x * 1973.0 + pixel.y * 9277.0) + uCacheFrameCounter * 26699u;
+//      seed = uint(pixel.x * 1973.0 + pixel.y * 9277.0) + uCacheFrameCounter * 26699u;
         seed = wang_hash(seed);
 //      seed = wang_hash(seed);
     }
@@ -735,18 +735,22 @@
             if (leftChildDistance == MISS_DISTANCE && rightChildDistance == MISS_DISTANCE) continue;
 //          if (leftChildDistance == MISS_DISTANCE && rightChildDistance == MISS_DISTANCE) continue;
 
-            if (leftChildDistance < rightChildDistance) {
-//          if (leftChildDistance < rightChildDistance) {
-                if (rightChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = rightChildIndex;
-//              if (rightChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = rightChildIndex;
-                if (leftChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = leftChildIndex;
-//              if (leftChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = leftChildIndex;
-            } else {
-//          } else {
-                if (leftChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = leftChildIndex;
-//              if (leftChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = leftChildIndex;
-                if (rightChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = rightChildIndex;
-//              if (rightChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = rightChildIndex;
+            if (traversalStackPointer <= 30) {
+//          if (traversalStackPointer <= 30) {
+                if (leftChildDistance < rightChildDistance) {
+//              if (leftChildDistance < rightChildDistance) {
+                    if (rightChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = rightChildIndex;
+//                  if (rightChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = rightChildIndex;
+                    if (leftChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = leftChildIndex;
+//                  if (leftChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = leftChildIndex;
+                } else {
+//              } else {
+                    if (leftChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = leftChildIndex;
+//                  if (leftChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = leftChildIndex;
+                    if (rightChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = rightChildIndex;
+//                  if (rightChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = rightChildIndex;
+                }
+//              }
             }
 //          }
         }
@@ -848,18 +852,22 @@
             if (leftChildDistance == MISS_DISTANCE && rightChildDistance == MISS_DISTANCE) continue;
 //          if (leftChildDistance == MISS_DISTANCE && rightChildDistance == MISS_DISTANCE) continue;
 
-            if (leftChildDistance < rightChildDistance) {
-//          if (leftChildDistance < rightChildDistance) {
-                if (rightChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = rightChildIndex;
-//              if (rightChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = rightChildIndex;
-                if (leftChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = leftChildIndex;
-//              if (leftChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = leftChildIndex;
-            } else {
-//          } else {
-                if (leftChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = leftChildIndex;
-//              if (leftChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = leftChildIndex;
-                if (rightChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = rightChildIndex;
-//              if (rightChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = rightChildIndex;
+            if (traversalStackPointer <= 30) {
+//          if (traversalStackPointer <= 30) {
+                if (leftChildDistance < rightChildDistance) {
+//              if (leftChildDistance < rightChildDistance) {
+                    if (rightChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = rightChildIndex;
+//                  if (rightChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = rightChildIndex;
+                    if (leftChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = leftChildIndex;
+//                  if (leftChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = leftChildIndex;
+                } else {
+//              } else {
+                    if (leftChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = leftChildIndex;
+//                  if (leftChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = leftChildIndex;
+                    if (rightChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = rightChildIndex;
+//                  if (rightChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = rightChildIndex;
+                }
+//              }
             }
 //          }
         }
@@ -2222,8 +2230,8 @@
 //              // correct-by-construction so the branch behaves if emitters ever stop terminating a path.
                 vrtRate = classifyPixelTracingRate(rayHitResult.hitSurfaceNormal, roughness, metallic, transmission, maxVec3(emission));
 //              vrtRate = classifyPixelTracingRate(rayHitResult.hitSurfaceNormal, roughness, metallic, transmission, maxVec3(emission));
-                isActiveTrace = isPixelActiveForVRT(uint(pixelCoordinates.x), uint(pixelCoordinates.y), vrtRate, uint(uFrameCount));
-//              isActiveTrace = isPixelActiveForVRT(uint(pixelCoordinates.x), uint(pixelCoordinates.y), vrtRate, uint(uFrameCount));
+                isActiveTrace = isPixelActiveForVRT(uint(pixelCoordinates.x), uint(pixelCoordinates.y), vrtRate, uCacheFrameCounter);
+//              isActiveTrace = isPixelActiveForVRT(uint(pixelCoordinates.x), uint(pixelCoordinates.y), vrtRate, uCacheFrameCounter);
             }
 //          }
             if (executeReSTIR) {

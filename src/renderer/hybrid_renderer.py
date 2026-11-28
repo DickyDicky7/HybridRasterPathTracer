@@ -358,6 +358,28 @@ class HybridRenderer:
 #           self.texture_geometry_global_tangent,
         ]
 #       ]
+        # Render targets stay fixed at window_size for the lifetime of the renderer, so their pass views are created once.
+#       # Render targets stay fixed at window_size for the lifetime of the renderer, so their pass views are created once.
+        self.gbuffer_color_attachments: list[dict[str, typing.Any]] = [
+#       self.gbuffer_color_attachments: list[dict[str, typing.Any]] = [
+            {"view": gbuffer_texture.create_view(), "clear_value": (0.0, 0.0, 0.0, 0.0), "load_op": wgpu.LoadOp.clear, "store_op": wgpu.StoreOp.store}
+#           {"view": gbuffer_texture.create_view(), "clear_value": (0.0, 0.0, 0.0, 0.0), "load_op": wgpu.LoadOp.clear, "store_op": wgpu.StoreOp.store}
+            for gbuffer_texture in self.gbuffer
+#           for gbuffer_texture in self.gbuffer
+        ]
+#       ]
+        self.gbuffer_depth_attachment: dict[str, typing.Any] = {
+#       self.gbuffer_depth_attachment: dict[str, typing.Any] = {
+            "view": self.texture_depth.create_view(),
+#           "view": self.texture_depth.create_view(),
+            "depth_clear_value": 1.0,
+#           "depth_clear_value": 1.0,
+            "depth_load_op": wgpu.LoadOp.clear,
+#           "depth_load_op": wgpu.LoadOp.clear,
+            "depth_store_op": wgpu.StoreOp.store,
+#           "depth_store_op": wgpu.StoreOp.store,
+        }
+#       }
 
         # Post-processing ping-pong pair in rgba16f (f2): everything after the tonemap pass is
 #       # Post-processing ping-pong pair in rgba16f (f2): everything after the tonemap pass is
@@ -741,6 +763,34 @@ class HybridRenderer:
 #           self.program_post_vignette,
         ]
 #       ]
+        self.shader_programs: list[ComputeProgram | RenderProgram] = [
+#       self.shader_programs: list[ComputeProgram | RenderProgram] = [
+            self.program_geometry,
+#           self.program_geometry,
+            self.program_restir_di,
+#           self.program_restir_di,
+            self.program_shading,
+#           self.program_shading,
+            self.program_nrc_gather,
+#           self.program_nrc_gather,
+            self.program_nrc_train,
+#           self.program_nrc_train,
+            self.program_cloud_noise,
+#           self.program_cloud_noise,
+            self.program_sky_clouds_bake,
+#           self.program_sky_clouds_bake,
+            self.program_renderer,
+#           self.program_renderer,
+            self.program_post_chromatic_aberration,
+#           self.program_post_chromatic_aberration,
+            self.program_post_vignette,
+#           self.program_post_vignette,
+            self.program_post_tonemap,
+#           self.program_post_tonemap,
+            self.program_post_fxaa,
+#           self.program_post_fxaa,
+        ]
+#       ]
 
         # Key states for first-person camera movement, kept current by on_key_down / on_key_up
 #       # Key states for first-person camera movement, kept current by on_key_down / on_key_up
@@ -818,6 +868,17 @@ class HybridRenderer:
 #       padded_data: bytes = data if len(data) >= 16 else data + bytes(16 - len(data))
         return self.device.create_buffer_with_data(label=label, data=padded_data, usage=usage | wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.COPY_SRC)
 #       return self.device.create_buffer_with_data(label=label, data=padded_data, usage=usage | wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.COPY_SRC)
+
+    def clear_bind_group_caches(self) -> None:
+#   def clear_bind_group_caches(self) -> None:
+        # Evict cached bind groups across every program after scene buffers/textures are destroyed and rebuilt.
+#       # Evict cached bind groups across every program after scene buffers/textures are destroyed and rebuilt.
+        for program in self.shader_programs:
+#       for program in self.shader_programs:
+            program.clear_bind_group_cache()
+#           program.clear_bind_group_cache()
+        pass
+#       pass
 
     def get_shader_resources(self) -> dict[str, typing.Any]:
 #   def get_shader_resources(self) -> dict[str, typing.Any]:
@@ -1482,6 +1543,10 @@ class HybridRenderer:
 #       # Setup HDRI / Environment
         self.setup_hdri(hdri_path=scene.hdri_path, use_hdri=scene.use_hdri)
 #       self.setup_hdri(hdri_path=scene.hdri_path, use_hdri=scene.use_hdri)
+        # Drop cached bind groups referencing the previous scene's destroyed buffers and textures.
+#       # Drop cached bind groups referencing the previous scene's destroyed buffers and textures.
+        self.clear_bind_group_caches()
+#       self.clear_bind_group_caches()
         # After setup_hdri: an HDRI scene skips the procedural cloud layer entirely.
 #       # After setup_hdri: an HDRI scene skips the procedural cloud layer entirely.
         self.bake_sky_clouds()
@@ -1820,6 +1885,10 @@ class HybridRenderer:
         filter.set_image(name=pyoidn.OIDN_IMAGE_OUTPUT, data=output_arr, data_format=pyoidn.OIDN_FORMAT_FLOAT3, width=w, height=h)
 #       filter.set_image(name=pyoidn.OIDN_IMAGE_OUTPUT, data=output_arr, data_format=pyoidn.OIDN_FORMAT_FLOAT3, width=w, height=h)
 
+        # The accumulation buffer holds linear HDR radiance prior to tonemapping; without hdr=True OIDN clamps inputs to [0, 1].
+#       # The accumulation buffer holds linear HDR radiance prior to tonemapping; without hdr=True OIDN clamps inputs to [0, 1].
+        filter.set_bool(name="hdr", value=True)
+#       filter.set_bool(name="hdr", value=True)
         filter.set_quality(quality=pyoidn.OIDN_QUALITY_HIGH)
 #       filter.set_quality(quality=pyoidn.OIDN_QUALITY_HIGH)
 
@@ -2105,16 +2174,10 @@ class HybridRenderer:
 #           resources=self.get_shader_resources(),
             # Zero out, .w = 0 means background
 #           # Zero out, .w = 0 means background
-            color_attachments=[
-#           color_attachments=[
-                {"view": gbuffer_texture.create_view(), "clear_value": (0.0, 0.0, 0.0, 0.0), "load_op": wgpu.LoadOp.clear, "store_op": wgpu.StoreOp.store}
-#               {"view": gbuffer_texture.create_view(), "clear_value": (0.0, 0.0, 0.0, 0.0), "load_op": wgpu.LoadOp.clear, "store_op": wgpu.StoreOp.store}
-                for gbuffer_texture in self.gbuffer
-#               for gbuffer_texture in self.gbuffer
-            ],
-#           ],
-            depth_stencil_attachment={"view": self.texture_depth.create_view(), "depth_clear_value": 1.0, "depth_load_op": wgpu.LoadOp.clear, "depth_store_op": wgpu.StoreOp.store},
-#           depth_stencil_attachment={"view": self.texture_depth.create_view(), "depth_clear_value": 1.0, "depth_load_op": wgpu.LoadOp.clear, "depth_store_op": wgpu.StoreOp.store},
+            color_attachments=self.gbuffer_color_attachments,
+#           color_attachments=self.gbuffer_color_attachments,
+            depth_stencil_attachment=self.gbuffer_depth_attachment,
+#           depth_stencil_attachment=self.gbuffer_depth_attachment,
             vertex_buffer=self.buffer_global_vertices,
 #           vertex_buffer=self.buffer_global_vertices,
             vertex_count=self.num_triangles * 3,
@@ -2159,8 +2222,8 @@ class HybridRenderer:
 
         # Point Lights Setup
 #       # Point Lights Setup
-        point_lights: list[PointLight] = self.current_scene.get_point_lights(time=time)
-#       point_lights: list[PointLight] = self.current_scene.get_point_lights(time=time)
+        point_lights: list[PointLight] = list(self.current_scene.get_point_lights(time=time))
+#       point_lights: list[PointLight] = list(self.current_scene.get_point_lights(time=time))
 
         # Optimize by sorting lights by emission strength
 #       # Optimize by sorting lights by emission strength
@@ -2177,6 +2240,10 @@ class HybridRenderer:
 
         point_lights.sort(key=get_light_power, reverse=True)
 #       point_lights.sort(key=get_light_power, reverse=True)
+        # Must match the fixed 10-element uPointLights array in the shading, ReSTIR, and NRC gather shaders.
+#       # Must match the fixed 10-element uPointLights array in the shading, ReSTIR, and NRC gather shaders.
+        point_lights = point_lights[:10]
+#       point_lights = point_lights[:10]
         total_power = sum(get_light_power(light) for light in point_lights)
 #       total_power = sum(get_light_power(light) for light in point_lights)
 
@@ -2740,12 +2807,20 @@ class HybridRenderer:
 #           self.is_sky_clouds_enabled = not self.is_sky_clouds_enabled
             self.bake_sky_clouds()
 #           self.bake_sky_clouds()
+            if self.is_nrc_enabled:
+#           if self.is_nrc_enabled:
+                self.reset_neural_cache_weights()
+#               self.reset_neural_cache_weights()
             self.frame_count = 0
 #           self.frame_count = 0
         elif key == "M":
 #       elif key == "M":
             self.is_media_enabled = not self.is_media_enabled
 #           self.is_media_enabled = not self.is_media_enabled
+            if self.is_nrc_enabled:
+#           if self.is_nrc_enabled:
+                self.reset_neural_cache_weights()
+#               self.reset_neural_cache_weights()
             self.frame_count = 0
 #           self.frame_count = 0
         elif key == "TAB":

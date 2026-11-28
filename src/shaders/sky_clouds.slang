@@ -80,12 +80,18 @@
 
     // Far intersection of a ray starting inside a sphere centred on the planet.
 //  // Far intersection of a ray starting inside a sphere centred on the planet.
+    // Factors |O|^2 - R^2 as (|O| - R)(|O| + R) to avoid float32 catastrophic cancellation at planetary radii (~6.37e6 m).
+//  // Factors |O|^2 - R^2 as (|O| - R)(|O| + R) to avoid float32 catastrophic cancellation at planetary radii (~6.37e6 m).
     public float raySphereExitDistance(float3 rayOrigin, float3 rayDirection, float sphereRadius) {
 //  public float raySphereExitDistance(float3 rayOrigin, float3 rayDirection, float sphereRadius) {
         float projectedDistance = dot(rayOrigin, rayDirection);
 //      float projectedDistance = dot(rayOrigin, rayDirection);
-        float discriminant = projectedDistance * projectedDistance - (dot(rayOrigin, rayOrigin) - sphereRadius * sphereRadius);
-//      float discriminant = projectedDistance * projectedDistance - (dot(rayOrigin, rayOrigin) - sphereRadius * sphereRadius);
+        float originRadius = length(rayOrigin);
+//      float originRadius = length(rayOrigin);
+        float c = (originRadius - sphereRadius) * (originRadius + sphereRadius);
+//      float c = (originRadius - sphereRadius) * (originRadius + sphereRadius);
+        float discriminant = projectedDistance * projectedDistance - c;
+//      float discriminant = projectedDistance * projectedDistance - c;
         return -projectedDistance + sqrt(max(discriminant, 0.0));
 //      return -projectedDistance + sqrt(max(discriminant, 0.0));
     }

@@ -164,8 +164,12 @@
 
     void initRNG(int2 pixel) {
 //  void initRNG(int2 pixel) {
-        seed = uint(float(pixel.x) * 1973.0 + float(pixel.y) * 9277.0) + uint(uFrameCount) * 26699u + 104729u;
-//      seed = uint(float(pixel.x) * 1973.0 + float(pixel.y) * 9277.0) + uint(uFrameCount) * 26699u + 104729u;
+        // Seed with uCacheFrameCounter rather than uFrameCount so moving-camera frames (where uFrameCount resets to 1)
+//      // Seed with uCacheFrameCounter rather than uFrameCount so moving-camera frames (where uFrameCount resets to 1)
+        // still draw fresh per-frame random sequences for temporal reuse instead of repeating the same candidates.
+//      // still draw fresh per-frame random sequences for temporal reuse instead of repeating the same candidates.
+        seed = uint(float(pixel.x) * 1973.0 + float(pixel.y) * 9277.0) + uCacheFrameCounter * 26699u + 104729u;
+//      seed = uint(float(pixel.x) * 1973.0 + float(pixel.y) * 9277.0) + uCacheFrameCounter * 26699u + 104729u;
         seed = wang_hash(seed);
 //      seed = wang_hash(seed);
     }
@@ -616,8 +620,8 @@
 //              ? (((prevClipPos.xy / prevClipPos.w) * 0.5 + 0.5) * float2(uResolution))
                 : (float2(pixelCoordinates) + float2(0.5, 0.5));
 //              : (float2(pixelCoordinates) + float2(0.5, 0.5));
-            int2 prevPixelCoord = int2(prevScreenPos);
-//          int2 prevPixelCoord = int2(prevScreenPos);
+            int2 prevPixelCoord = int2(floor(prevScreenPos));
+//          int2 prevPixelCoord = int2(floor(prevScreenPos));
             float prevHitDistance = length(hitPoint - uPreviousCameraPosition);
 //          float prevHitDistance = length(hitPoint - uPreviousCameraPosition);
             float minShadingDot = lerp(0.99, 0.65, quantizedRoughness);
@@ -677,10 +681,14 @@
 //              } else {
                     float radius = maxRadius * sqrt((float(tap - 1) + radialJitter) * INV_SPATIAL_SPIRAL_TAPS);
 //                  float radius = maxRadius * sqrt((float(tap - 1) + radialJitter) * INV_SPATIAL_SPIRAL_TAPS);
-                    nx = clamp(int(round(prevScreenPos.x + radius * spiralDir.x)), 0, uResolution.x - 1);
-//                  nx = clamp(int(round(prevScreenPos.x + radius * spiralDir.x)), 0, uResolution.x - 1);
-                    ny = clamp(int(round(prevScreenPos.y + radius * spiralDir.y)), 0, uResolution.y - 1);
-//                  ny = clamp(int(round(prevScreenPos.y + radius * spiralDir.y)), 0, uResolution.y - 1);
+                    // prevScreenPos already sits in pixel-centre coordinates (x + 0.5, y + 0.5), so floor maps directly
+//                  // prevScreenPos already sits in pixel-centre coordinates (x + 0.5, y + 0.5), so floor maps directly
+                    // to the containing pixel without the +0.5 texel bias that round() would introduce.
+//                  // to the containing pixel without the +0.5 texel bias that round() would introduce.
+                    nx = clamp(int(floor(prevScreenPos.x + radius * spiralDir.x)), 0, uResolution.x - 1);
+//                  nx = clamp(int(floor(prevScreenPos.x + radius * spiralDir.x)), 0, uResolution.x - 1);
+                    ny = clamp(int(floor(prevScreenPos.y + radius * spiralDir.y)), 0, uResolution.y - 1);
+//                  ny = clamp(int(floor(prevScreenPos.y + radius * spiralDir.y)), 0, uResolution.y - 1);
                     spiralDir = float2(spiralDir.x * GOLDEN_COS - spiralDir.y * GOLDEN_SIN, spiralDir.x * GOLDEN_SIN + spiralDir.y * GOLDEN_COS);
 //                  spiralDir = float2(spiralDir.x * GOLDEN_COS - spiralDir.y * GOLDEN_SIN, spiralDir.x * GOLDEN_SIN + spiralDir.y * GOLDEN_COS);
                     coordValid = true;

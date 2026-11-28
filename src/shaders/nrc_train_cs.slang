@@ -510,8 +510,14 @@
 //          for (uint i = 0u; i < 3u; i++) {
                 float sum = nrcOutputChannel(i, layerInput);
 //              float sum = nrcOutputChannel(i, layerInput);
-                localGradOutput[i] = clamp(sum - targetRadiance[int(i)], -5.0, 5.0);
-//              localGradOutput[i] = clamp(sum - targetRadiance[int(i)], -5.0, 5.0);
+                // Target radiance is already capped to 15.0 in nrc_gather_cs and the averaged batch gradient is clamped
+//              // Target radiance is already capped to 15.0 in nrc_gather_cs and the averaged batch gradient is clamped
+                // to [-1, 1] before Adam. Keeping this per-sample guard above the target range avoids asymmetric Huber
+//              // to [-1, 1] before Adam. Keeping this per-sample guard above the target range avoids asymmetric Huber
+                // clipping on high-radiance emitter hits, which otherwise biases the L2 mean strictly downward.
+//              // clipping on high-radiance emitter hits, which otherwise biases the L2 mean strictly downward.
+                localGradOutput[i] = clamp(sum - targetRadiance[int(i)], -20.0, 20.0);
+//              localGradOutput[i] = clamp(sum - targetRadiance[int(i)], -20.0, 20.0);
             }
 //          }
 

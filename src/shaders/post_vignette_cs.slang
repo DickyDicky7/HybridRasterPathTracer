@@ -56,8 +56,8 @@
         }
 //      }
 
-        float2 pixelUv = float2(destinationPixelCoord) / float2(outputImageSize);
-//      float2 pixelUv = float2(destinationPixelCoord) / float2(outputImageSize);
+        float2 pixelUv = (float2(destinationPixelCoord) + 0.5) / float2(outputImageSize);
+//      float2 pixelUv = (float2(destinationPixelCoord) + 0.5) / float2(outputImageSize);
         float4 pixelColor = textureInput.Load(int3(destinationPixelCoord, 0));
 //      float4 pixelColor = textureInput.Load(int3(destinationPixelCoord, 0));
 
@@ -89,6 +89,8 @@
 //      // Dither Injection: Adds a sub-quantisation offset to break up the smoothstep banding before the result is written out for display.
         pixelColor.rgb += computeDitherOffset(float2(destinationPixelCoord));
 //      pixelColor.rgb += computeDitherOffset(float2(destinationPixelCoord));
+        pixelColor.rgb = clamp(pixelColor.rgb, 0.0, 1.0);
+//      pixelColor.rgb = clamp(pixelColor.rgb, 0.0, 1.0);
 
         textureOutput.Store(destinationPixelCoord, float4(pixelColor.rgb, 1.0));
 //      textureOutput.Store(destinationPixelCoord, float4(pixelColor.rgb, 1.0));

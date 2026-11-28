@@ -6,6 +6,8 @@ import os
 import os
 import pathlib as pl
 import pathlib as pl
+import struct
+import struct
 import subprocess
 import subprocess
 import tempfile
@@ -46,15 +48,29 @@ UNIFORM_SCALAR_DTYPES: dict[str, type[np.generic]] = {
 #   "uint32": np.uint32,
 }
 
+# Slang reflection scalar names -> struct format characters for fast scalar/vector uniform packing.
+UNIFORM_SCALAR_FORMATS: dict[str, str] = {
+    "float32": "f",
+#   "float32": "f",
+    "int32": "i",
+#   "int32": "i",
+    "uint32": "I",
+#   "uint32": "I",
+}
+
 class UniformField(typing.NamedTuple):
-    # One leaf of the global uniform block: byte offset, numpy scalar type and component count.
-#   # One leaf of the global uniform block: byte offset, numpy scalar type and component count.
+    # One leaf of the global uniform block: byte offset, numpy scalar type, component count, and struct formats.
+#   # One leaf of the global uniform block: byte offset, numpy scalar type, component count, and struct formats.
     offset: int
 #   offset: int
     dtype: type[np.generic]
 #   dtype: type[np.generic]
     component_count: int
 #   component_count: int
+    scalar_format: str
+#   scalar_format: str
+    pack_format: str
+#   pack_format: str
 
 class ResourceBinding(typing.NamedTuple):
     # One non-uniform shader parameter: its binding slot and the bind group layout entry describing it.
@@ -97,12 +113,22 @@ def flatten_uniform_fields(name: str, type_layout: dict[str, typing.Any], offset
 #   kind: str = type_layout["kind"]
     if kind == "scalar":
 #   if kind == "scalar":
-        fields[name] = UniformField(offset=offset, dtype=UNIFORM_SCALAR_DTYPES[type_layout["scalarType"]], component_count=1)
-#       fields[name] = UniformField(offset=offset, dtype=UNIFORM_SCALAR_DTYPES[type_layout["scalarType"]], component_count=1)
+        scalar_type: str = type_layout["scalarType"]
+#       scalar_type: str = type_layout["scalarType"]
+        scalar_format: str = UNIFORM_SCALAR_FORMATS[scalar_type]
+#       scalar_format: str = UNIFORM_SCALAR_FORMATS[scalar_type]
+        fields[name] = UniformField(offset=offset, dtype=UNIFORM_SCALAR_DTYPES[scalar_type], component_count=1, scalar_format=scalar_format, pack_format=f"<{scalar_format}")
+#       fields[name] = UniformField(offset=offset, dtype=UNIFORM_SCALAR_DTYPES[scalar_type], component_count=1, scalar_format=scalar_format, pack_format=f"<{scalar_format}")
     elif kind == "vector":
 #   elif kind == "vector":
-        fields[name] = UniformField(offset=offset, dtype=UNIFORM_SCALAR_DTYPES[type_layout["elementType"]["scalarType"]], component_count=type_layout["elementCount"])
-#       fields[name] = UniformField(offset=offset, dtype=UNIFORM_SCALAR_DTYPES[type_layout["elementType"]["scalarType"]], component_count=type_layout["elementCount"])
+        scalar_type = type_layout["elementType"]["scalarType"]
+#       scalar_type = type_layout["elementType"]["scalarType"]
+        scalar_format = UNIFORM_SCALAR_FORMATS[scalar_type]
+#       scalar_format = UNIFORM_SCALAR_FORMATS[scalar_type]
+        element_count: int = type_layout["elementCount"]
+#       element_count: int = type_layout["elementCount"]
+        fields[name] = UniformField(offset=offset, dtype=UNIFORM_SCALAR_DTYPES[scalar_type], component_count=element_count, scalar_format=scalar_format, pack_format=f"<{element_count}{scalar_format}")
+#       fields[name] = UniformField(offset=offset, dtype=UNIFORM_SCALAR_DTYPES[scalar_type], component_count=element_count, scalar_format=scalar_format, pack_format=f"<{element_count}{scalar_format}")
     elif kind == "matrix":
 #   elif kind == "matrix":
         # std140 4x4 float matrices are four contiguous vec4 columns, so the raw 64 bytes upload unchanged.
@@ -111,8 +137,12 @@ def flatten_uniform_fields(name: str, type_layout: dict[str, typing.Any], offset
 #       if type_layout["rowCount"] != 4 or type_layout["columnCount"] != 4:
             raise NotImplementedError(f"Only 4x4 uniform matrices are supported: {name}")
 #           raise NotImplementedError(f"Only 4x4 uniform matrices are supported: {name}")
-        fields[name] = UniformField(offset=offset, dtype=UNIFORM_SCALAR_DTYPES[type_layout["elementType"]["scalarType"]], component_count=16)
-#       fields[name] = UniformField(offset=offset, dtype=UNIFORM_SCALAR_DTYPES[type_layout["elementType"]["scalarType"]], component_count=16)
+        scalar_type = type_layout["elementType"]["scalarType"]
+#       scalar_type = type_layout["elementType"]["scalarType"]
+        scalar_format = UNIFORM_SCALAR_FORMATS[scalar_type]
+#       scalar_format = UNIFORM_SCALAR_FORMATS[scalar_type]
+        fields[name] = UniformField(offset=offset, dtype=UNIFORM_SCALAR_DTYPES[scalar_type], component_count=16, scalar_format=scalar_format, pack_format=f"<16{scalar_format}")
+#       fields[name] = UniformField(offset=offset, dtype=UNIFORM_SCALAR_DTYPES[scalar_type], component_count=16, scalar_format=scalar_format, pack_format=f"<16{scalar_format}")
     elif kind == "array":
 #   elif kind == "array":
         element_stride: int = type_layout["uniformStride"]
@@ -419,6 +449,8 @@ class ShaderProgram:
 
         self.uniform_data: bytearray = bytearray(self.shader.uniform_size)
 #       self.uniform_data: bytearray = bytearray(self.shader.uniform_size)
+        self.uniforms_dirty: bool = True
+#       self.uniforms_dirty: bool = True
         self.uniform_buffer: wgpu.GPUBuffer | None = None
 #       self.uniform_buffer: wgpu.GPUBuffer | None = None
         if self.shader.uniform_binding is not None:
@@ -458,8 +490,54 @@ class ShaderProgram:
 #   def __setitem__(self, name: str, value: typing.Any) -> None:
         # Booleans pack as 0 / 1 into the int uniforms that stand in for GLSL bool (WGSL forbids bool in uniform buffers).
 #       # Booleans pack as 0 / 1 into the int uniforms that stand in for GLSL bool (WGSL forbids bool in uniform buffers).
+        # Fast-path scalar and small tuple/list uniforms through struct.pack_into to avoid per-field numpy array allocations.
+#       # Fast-path scalar and small tuple/list uniforms through struct.pack_into to avoid per-field numpy array allocations.
         field: UniformField = self.shader.uniform_fields[name]
 #       field: UniformField = self.shader.uniform_fields[name]
+        if field.component_count == 1 and isinstance(value, (int, float, bool, np.number)):
+#       if field.component_count == 1 and isinstance(value, (int, float, bool, np.number)):
+            if field.scalar_format == "f":
+#           if field.scalar_format == "f":
+                struct.pack_into("<f", self.uniform_data, field.offset, float(value))
+#               struct.pack_into("<f", self.uniform_data, field.offset, float(value))
+            elif field.scalar_format == "i":
+#           elif field.scalar_format == "i":
+                struct.pack_into("<i", self.uniform_data, field.offset, int(value))
+#               struct.pack_into("<i", self.uniform_data, field.offset, int(value))
+            else:
+#           else:
+                struct.pack_into("<I", self.uniform_data, field.offset, int(value) & 0xFFFFFFFF)
+#               struct.pack_into("<I", self.uniform_data, field.offset, int(value) & 0xFFFFFFFF)
+            self.uniforms_dirty = True
+#           self.uniforms_dirty = True
+            return
+#           return
+        if field.component_count <= 4 and isinstance(value, (tuple, list)) and len(value) == field.component_count:
+#       if field.component_count <= 4 and isinstance(value, (tuple, list)) and len(value) == field.component_count:
+            if field.scalar_format == "f":
+#           if field.scalar_format == "f":
+                struct.pack_into(field.pack_format, self.uniform_data, field.offset, *value)
+#               struct.pack_into(field.pack_format, self.uniform_data, field.offset, *value)
+            elif field.scalar_format == "i":
+#           elif field.scalar_format == "i":
+                struct.pack_into(field.pack_format, self.uniform_data, field.offset, *(int(component) for component in value))
+#               struct.pack_into(field.pack_format, self.uniform_data, field.offset, *(int(component) for component in value))
+            else:
+#           else:
+                struct.pack_into(field.pack_format, self.uniform_data, field.offset, *(int(component) & 0xFFFFFFFF for component in value))
+#               struct.pack_into(field.pack_format, self.uniform_data, field.offset, *(int(component) & 0xFFFFFFFF for component in value))
+            self.uniforms_dirty = True
+#           self.uniforms_dirty = True
+            return
+#           return
+        if isinstance(value, np.ndarray) and value.size == field.component_count and value.dtype == field.dtype:
+#       if isinstance(value, np.ndarray) and value.size == field.component_count and value.dtype == field.dtype:
+            self.uniform_data[field.offset:field.offset + value.nbytes] = value.tobytes()
+#           self.uniform_data[field.offset:field.offset + value.nbytes] = value.tobytes()
+            self.uniforms_dirty = True
+#           self.uniforms_dirty = True
+            return
+#           return
         packed: npt.NDArray[typing.Any] = np.asarray(value, dtype=field.dtype).reshape(-1)
 #       packed: npt.NDArray[typing.Any] = np.asarray(value, dtype=field.dtype).reshape(-1)
         if packed.size != field.component_count:
@@ -468,6 +546,8 @@ class ShaderProgram:
 #           raise ValueError(f"{self.label}: uniform '{name}' expects {field.component_count} components, got {packed.size}")
         self.uniform_data[field.offset:field.offset + packed.nbytes] = packed.tobytes()
 #       self.uniform_data[field.offset:field.offset + packed.nbytes] = packed.tobytes()
+        self.uniforms_dirty = True
+#       self.uniforms_dirty = True
         pass
 #       pass
 
@@ -483,6 +563,8 @@ class ShaderProgram:
 #           raise ValueError(f"{self.label}: uniform '{name}' expects {field.component_count * 4} bytes, got {len(data)}")
         self.uniform_data[field.offset:field.offset + len(data)] = data
 #       self.uniform_data[field.offset:field.offset + len(data)] = data
+        self.uniforms_dirty = True
+#       self.uniforms_dirty = True
         pass
 #       pass
 
@@ -490,12 +572,23 @@ class ShaderProgram:
 #   def upload_uniforms(self) -> None:
         # queue.write_buffer is ordered before the next submit, so a program recorded at most once per
 #       # queue.write_buffer is ordered before the next submit, so a program recorded at most once per
-        # submission always sees the values staged for it.
-#       # submission always sees the values staged for it.
-        if self.uniform_buffer is not None:
-#       if self.uniform_buffer is not None:
+        # submission always sees the values staged for it. Unchanged blocks skip the upload.
+#       # submission always sees the values staged for it. Unchanged blocks skip the upload.
+        if self.uniform_buffer is not None and self.uniforms_dirty:
+#       if self.uniform_buffer is not None and self.uniforms_dirty:
             self.device.queue.write_buffer(self.uniform_buffer, 0, self.uniform_data)
 #           self.device.queue.write_buffer(self.uniform_buffer, 0, self.uniform_data)
+            self.uniforms_dirty = False
+#           self.uniforms_dirty = False
+        pass
+#       pass
+
+    def clear_bind_group_cache(self) -> None:
+#   def clear_bind_group_cache(self) -> None:
+        # Drops cached bind groups and the GPU resource references they pin (called on scene switches).
+#       # Drops cached bind groups and the GPU resource references they pin (called on scene switches).
+        self.bind_group_cache.clear()
+#       self.bind_group_cache.clear()
         pass
 #       pass
 

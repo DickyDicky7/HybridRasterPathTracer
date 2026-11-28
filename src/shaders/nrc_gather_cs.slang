@@ -268,6 +268,12 @@
 
     bool traverseShadowRay(float3 origin, float3 direction, float maxDistance) {
 //  bool traverseShadowRay(float3 origin, float3 direction, float maxDistance) {
+        if (any(isnan(origin)) || any(isnan(direction))) {
+//      if (any(isnan(origin)) || any(isnan(direction))) {
+            return false;
+//          return false;
+        }
+//      }
         float3 directionSign = sign(direction);
 //      float3 directionSign = sign(direction);
         directionSign += 1.0 - abs(directionSign);
@@ -374,6 +380,22 @@
 
     bool traverseClosestHit(float3 origin, float3 direction, float maxDistance, out float3 outHitPoint, out float3 outNormal, out int outTriangleIndex, out float2 outTexcoord, out float outDistance) {
 //  bool traverseClosestHit(float3 origin, float3 direction, float maxDistance, out float3 outHitPoint, out float3 outNormal, out int outTriangleIndex, out float2 outTexcoord, out float outDistance) {
+        outHitPoint = float3(0.0);
+//      outHitPoint = float3(0.0);
+        outNormal = float3(0.0, 1.0, 0.0);
+//      outNormal = float3(0.0, 1.0, 0.0);
+        outTriangleIndex = -1;
+//      outTriangleIndex = -1;
+        outTexcoord = float2(0.0);
+//      outTexcoord = float2(0.0);
+        outDistance = maxDistance;
+//      outDistance = maxDistance;
+        if (any(isnan(origin)) || any(isnan(direction))) {
+//      if (any(isnan(origin)) || any(isnan(direction))) {
+            return false;
+//          return false;
+        }
+//      }
         float3 directionSign = sign(direction);
 //      float3 directionSign = sign(direction);
         directionSign += 1.0 - abs(directionSign);
@@ -851,8 +873,10 @@
             }
 //          }
 
-            bool isCacheableVertex = (hitMetallic <= 0.8 && hitTransmission <= 0.5 && hitRoughness >= 0.05);
-//          bool isCacheableVertex = (hitMetallic <= 0.8 && hitTransmission <= 0.5 && hitRoughness >= 0.05);
+            // Match hybrid_shading_cs.slang's nrcTerminatesPath predicate so training and inference agree on every surface.
+//          // Match hybrid_shading_cs.slang's nrcTerminatesPath predicate so training and inference agree on every surface.
+            bool isCacheableVertex = (hitMetallic < 0.99 && hitTransmission < 0.01 && hitRoughness >= 0.05);
+//          bool isCacheableVertex = (hitMetallic < 0.99 && hitTransmission < 0.01 && hitRoughness >= 0.05);
             if (isCacheableVertex) {
 //          if (isCacheableVertex) {
                 // The cache already represents the full outgoing radiance at a vertex (its own target
@@ -1057,10 +1081,10 @@
             if (resolvedEmission.r > 0.0 || resolvedEmission.g > 0.0 || resolvedEmission.b > 0.0) break;
 //          if (resolvedEmission.r > 0.0 || resolvedEmission.g > 0.0 || resolvedEmission.b > 0.0) break;
 
-            // Only cache broadly diffuse dielectrics; mirrors and glass are view dependent.
-//          // Only cache broadly diffuse dielectrics; mirrors and glass are view dependent.
-            bool isCacheable = (effectiveMetallic <= 0.8 && effectiveTransmission <= 0.5 && effectiveRoughness >= 0.05);
-//          bool isCacheable = (effectiveMetallic <= 0.8 && effectiveTransmission <= 0.5 && effectiveRoughness >= 0.05);
+            // Only cache surfaces matching hybrid_shading_cs.slang's nrcTerminatesPath predicate; mirrors and glass stay uncached.
+//          // Only cache surfaces matching hybrid_shading_cs.slang's nrcTerminatesPath predicate; mirrors and glass stay uncached.
+            bool isCacheable = (effectiveMetallic < 0.99 && effectiveTransmission < 0.01 && effectiveRoughness >= 0.05);
+//          bool isCacheable = (effectiveMetallic < 0.99 && effectiveTransmission < 0.01 && effectiveRoughness >= 0.05);
 
             if (isCacheable) {
 //          if (isCacheable) {
@@ -1076,19 +1100,12 @@
 
                 if (bounce == 0u) {
 //              if (bounce == 0u) {
-                    // 1. Material-aware adaptive sampling: smooth surfaces act as mirrors and need the
-//                  // 1. Material-aware adaptive sampling: smooth surfaces act as mirrors and need the
-                    //    cache for screen-space reflections, rough ones are already served well by ReSTIR DI.
-//                  //    cache for screen-space reflections, rough ones are already served well by ReSTIR DI.
-                    float materialProb = lerp(0.80, 0.10, effectiveRoughness);
-//                  float materialProb = lerp(0.80, 0.10, effectiveRoughness);
-
-                    // 2. Luminance-driven sampling: high-energy areas dominate the variance.
-//                  // 2. Luminance-driven sampling: high-energy areas dominate the variance.
-                    float targetLum = calculateLuminance(targetRadiance);
-//                  float targetLum = calculateLuminance(targetRadiance);
-                    acceptanceProb = clamp(materialProb + targetLum * 0.15, 0.10, 1.0);
-//                  acceptanceProb = clamp(materialProb + targetLum * 0.15, 0.10, 1.0);
+                    // Material-aware adaptive sampling (independent of the noisy single-sample targetRadiance so
+//                  // Material-aware adaptive sampling (independent of the noisy single-sample targetRadiance so
+                    // acceptance never introduces positive selection bias into the unweighted L2 regression target).
+//                  // acceptance never introduces positive selection bias into the unweighted L2 regression target).
+                    acceptanceProb = lerp(0.80, 0.25, effectiveRoughness);
+//                  acceptanceProb = lerp(0.80, 0.25, effectiveRoughness);
                 }
 //              }
 

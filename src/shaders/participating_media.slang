@@ -107,8 +107,14 @@
 //  // Slab test clipped to [0, segmentEnd]; returns the overlap as (entry, exit).
     public bool intersectMediumVolume(int volumeIndex, float3 rayOrigin, float3 rayDirection, float segmentEnd, out float entryDistance, out float exitDistance) {
 //  public bool intersectMediumVolume(int volumeIndex, float3 rayOrigin, float3 rayDirection, float segmentEnd, out float entryDistance, out float exitDistance) {
-        float3 inverseDirection = 1.0 / rayDirection;
-//      float3 inverseDirection = 1.0 / rayDirection;
+        float3 directionSign = sign(rayDirection);
+//      float3 directionSign = sign(rayDirection);
+        directionSign += 1.0 - abs(directionSign);
+//      directionSign += 1.0 - abs(directionSign);
+        float3 safeDirection = rayDirection + step(abs(rayDirection), float3(1e-8)) * directionSign * 1e-8;
+//      float3 safeDirection = rayDirection + step(abs(rayDirection), float3(1e-8)) * directionSign * 1e-8;
+        float3 inverseDirection = 1.0 / safeDirection;
+//      float3 inverseDirection = 1.0 / safeDirection;
         float3 slabNear = (uMediumVolumes[volumeIndex].aabbMin - rayOrigin) * inverseDirection;
 //      float3 slabNear = (uMediumVolumes[volumeIndex].aabbMin - rayOrigin) * inverseDirection;
         float3 slabFar = (uMediumVolumes[volumeIndex].aabbMax - rayOrigin) * inverseDirection;
