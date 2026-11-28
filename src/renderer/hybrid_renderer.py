@@ -141,6 +141,8 @@ class HybridRenderer:
 #       self.last_pixel_delta_v: typing.Optional[tuple[float, float, float]] = None
         self.last_point_lights: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
 #       self.last_point_lights: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
+        self.last_uploaded_prev_point_lights: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
+#       self.last_uploaded_prev_point_lights: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
         self.last_uploaded_render_mode: typing.Optional[int] = None
 #       self.last_uploaded_render_mode: typing.Optional[int] = None
         self.was_restir_active: bool = False
@@ -2588,20 +2590,24 @@ class HybridRenderer:
 #               self.program_restir_di[f"uPointLights[{i}].cdf"] = cdf
                 self.program_restir_di[f"uPointLights[{i}].pdf"] = prob
 #               self.program_restir_di[f"uPointLights[{i}].pdf"] = prob
-            self.program_restir_di["uPreviousPointLightCount"] = len(prev_lights)
-#           self.program_restir_di["uPreviousPointLightCount"] = len(prev_lights)
-            for i, (pos, color, r, prob, cdf) in enumerate(prev_lights):
-#           for i, (pos, color, r, prob, cdf) in enumerate(prev_lights):
-                self.program_restir_di[f"uPreviousPointLights[{i}].position"] = pos
-#               self.program_restir_di[f"uPreviousPointLights[{i}].position"] = pos
-                self.program_restir_di[f"uPreviousPointLights[{i}].color"] = color
-#               self.program_restir_di[f"uPreviousPointLights[{i}].color"] = color
-                self.program_restir_di[f"uPreviousPointLights[{i}].radius"] = r
-#               self.program_restir_di[f"uPreviousPointLights[{i}].radius"] = r
-                self.program_restir_di[f"uPreviousPointLights[{i}].cdf"] = cdf
-#               self.program_restir_di[f"uPreviousPointLights[{i}].cdf"] = cdf
-                self.program_restir_di[f"uPreviousPointLights[{i}].pdf"] = prob
-#               self.program_restir_di[f"uPreviousPointLights[{i}].pdf"] = prob
+            if self.last_uploaded_prev_point_lights != prev_lights:
+#           if self.last_uploaded_prev_point_lights != prev_lights:
+                self.program_restir_di["uPreviousPointLightCount"] = len(prev_lights)
+#               self.program_restir_di["uPreviousPointLightCount"] = len(prev_lights)
+                for i, (pos, color, r, prob, cdf) in enumerate(prev_lights):
+#               for i, (pos, color, r, prob, cdf) in enumerate(prev_lights):
+                    self.program_restir_di[f"uPreviousPointLights[{i}].position"] = pos
+#                   self.program_restir_di[f"uPreviousPointLights[{i}].position"] = pos
+                    self.program_restir_di[f"uPreviousPointLights[{i}].color"] = color
+#                   self.program_restir_di[f"uPreviousPointLights[{i}].color"] = color
+                    self.program_restir_di[f"uPreviousPointLights[{i}].radius"] = r
+#                   self.program_restir_di[f"uPreviousPointLights[{i}].radius"] = r
+                    self.program_restir_di[f"uPreviousPointLights[{i}].cdf"] = cdf
+#                   self.program_restir_di[f"uPreviousPointLights[{i}].cdf"] = cdf
+                    self.program_restir_di[f"uPreviousPointLights[{i}].pdf"] = prob
+#                   self.program_restir_di[f"uPreviousPointLights[{i}].pdf"] = prob
+                self.last_uploaded_prev_point_lights = prev_lights
+#               self.last_uploaded_prev_point_lights = prev_lights
             self.program_restir_di["uCameraGlobalPosition"] = cam_pos_tuple
 #           self.program_restir_di["uCameraGlobalPosition"] = cam_pos_tuple
             self.program_restir_di["uCurrentRayBase"] = current_ray_base_tuple

@@ -63,36 +63,28 @@ class Camera:
 #           far=self.far,
         )
 #       )
-        self._initialized_look_at: bool = False
-#       self._initialized_look_at: bool = False
-        self._cached_view_pose: tuple[float, ...] | None = None
-#       self._cached_view_pose: tuple[float, ...] | None = None
+        self._cached_angles: tuple[float, float] | None = None
+#       self._cached_angles: tuple[float, float] | None = None
+        self._cached_view_pose: tuple[bytes, bytes, bytes] | None = None
+#       self._cached_view_pose: tuple[bytes, bytes, bytes] | None = None
         self._cached_view_matrix: rr.Matrix44 | None = None
 #       self._cached_view_matrix: rr.Matrix44 | None = None
-        self._cached_basis_pose: tuple[float, ...] | None = None
-#       self._cached_basis_pose: tuple[float, ...] | None = None
+        self._cached_basis_pose: tuple[bytes, bytes, bytes] | None = None
+#       self._cached_basis_pose: tuple[bytes, bytes, bytes] | None = None
         self._cached_basis_vectors: tuple[rr.Vector3, rr.Vector3, rr.Vector3] | None = None
 #       self._cached_basis_vectors: tuple[rr.Vector3, rr.Vector3, rr.Vector3] | None = None
         pass
 #       pass
 
-    def _pose_key(self) -> tuple[float, ...]:
-#   def _pose_key(self) -> tuple[float, ...]:
-        return (
-#       return (
-            float(self.look_from[0]), float(self.look_from[1]), float(self.look_from[2]),
-#           float(self.look_from[0]), float(self.look_from[1]), float(self.look_from[2]),
-            float(self.look_at[0]), float(self.look_at[1]), float(self.look_at[2]),
-#           float(self.look_at[0]), float(self.look_at[1]), float(self.look_at[2]),
-            float(self.view_up[0]), float(self.view_up[1]), float(self.view_up[2]),
-#           float(self.view_up[0]), float(self.view_up[1]), float(self.view_up[2]),
-        )
-#       )
+    def _pose_key(self) -> tuple[bytes, bytes, bytes]:
+#   def _pose_key(self) -> tuple[bytes, bytes, bytes]:
+        return (self.look_from.tobytes(), self.look_at.tobytes(), self.view_up.tobytes())
+#       return (self.look_from.tobytes(), self.look_at.tobytes(), self.view_up.tobytes())
 
     def update(self, frame_time: float, key_state: dict[str, bool]) -> None:
 #   def update(self, frame_time: float, key_state: dict[str, bool]) -> None:
-        if self._initialized_look_at and not any(key_state.values()):
-#       if self._initialized_look_at and not any(key_state.values()):
+        if self._cached_angles == (self.yaw, self.pitch) and not any(key_state.values()):
+#       if self._cached_angles == (self.yaw, self.pitch) and not any(key_state.values()):
             return
 #           return
         # Rotation from Keys
@@ -155,15 +147,15 @@ class Camera:
 #       # Re-calculate LookAt for Matrix
         self.look_at = self.look_from + forward
 #       self.look_at = self.look_from + forward
-        self._initialized_look_at = True
-#       self._initialized_look_at = True
+        self._cached_angles = (self.yaw, self.pitch)
+#       self._cached_angles = (self.yaw, self.pitch)
         pass
 #       pass
 
     def get_view_matrix(self) -> rr.Matrix44:
 #   def get_view_matrix(self) -> rr.Matrix44:
-        pose_key: tuple[float, ...] = self._pose_key()
-#       pose_key: tuple[float, ...] = self._pose_key()
+        pose_key: tuple[bytes, bytes, bytes] = self._pose_key()
+#       pose_key: tuple[bytes, bytes, bytes] = self._pose_key()
         if self._cached_view_matrix is not None and self._cached_view_pose == pose_key:
 #       if self._cached_view_matrix is not None and self._cached_view_pose == pose_key:
             return self._cached_view_matrix
@@ -226,8 +218,8 @@ class Camera:
 #       # U: Camera Right Vector
         # V: Camera Up Vector
 #       # V: Camera Up Vector
-        pose_key: tuple[float, ...] = self._pose_key()
-#       pose_key: tuple[float, ...] = self._pose_key()
+        pose_key: tuple[bytes, bytes, bytes] = self._pose_key()
+#       pose_key: tuple[bytes, bytes, bytes] = self._pose_key()
         if self._cached_basis_vectors is not None and self._cached_basis_pose == pose_key:
 #       if self._cached_basis_vectors is not None and self._cached_basis_pose == pose_key:
             return self._cached_basis_vectors

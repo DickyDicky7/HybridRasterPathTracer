@@ -951,12 +951,12 @@
         float localZ = cosElevation;
 //      float localZ = cosElevation;
 
-        // Tangent space basis construction (orthonormal basis)
-//      // Tangent space basis construction (orthonormal basis)
+        // Tangent space basis construction (orthonormal basis); keep a generous gimbal threshold separate from EPSILON_RAND
+//      // Tangent space basis construction (orthonormal basis); keep a generous gimbal threshold separate from EPSILON_RAND
         float3 basisHelper;
 //      float3 basisHelper;
-        if (abs(normal.z) < EPSILON_RAND) {
-//      if (abs(normal.z) < EPSILON_RAND) {
+        if (abs(normal.z) < 0.999) {
+//      if (abs(normal.z) < 0.999) {
             basisHelper = float3(0.0, 0.0, 1.0);
 //          basisHelper = float3(0.0, 0.0, 1.0);
         } else {
