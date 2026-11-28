@@ -139,6 +139,10 @@ class HybridRenderer:
 #       self.last_pixel_delta_u: typing.Optional[tuple[float, float, float]] = None
         self.last_pixel_delta_v: typing.Optional[tuple[float, float, float]] = None
 #       self.last_pixel_delta_v: typing.Optional[tuple[float, float, float]] = None
+        self.last_point_lights: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
+#       self.last_point_lights: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
+        self.last_uploaded_render_mode: typing.Optional[int] = None
+#       self.last_uploaded_render_mode: typing.Optional[int] = None
         self.was_restir_active: bool = False
 #       self.was_restir_active: bool = False
         self.is_scene_reset: bool = True
@@ -1532,12 +1536,8 @@ class HybridRenderer:
 #       self.device.queue.write_buffer(self.ssbo_sample_reservoirs, 0, empty_reservoir_bytes)
         self.device.queue.write_buffer(self.ssbo_restir_temporal_reservoirs, 0, empty_reservoir_bytes)
 #       self.device.queue.write_buffer(self.ssbo_restir_temporal_reservoirs, 0, empty_reservoir_bytes)
-        cache_entry_count: int = 131072
-#       cache_entry_count: int = 131072
-        cache_floats_per_entry: int = 12
-#       cache_floats_per_entry: int = 12
-        self.device.queue.write_buffer(self.ssbo_radiance_cache, 0, np.zeros(cache_entry_count * cache_floats_per_entry, dtype=np.float32).tobytes())
-#       self.device.queue.write_buffer(self.ssbo_radiance_cache, 0, np.zeros(cache_entry_count * cache_floats_per_entry, dtype=np.float32).tobytes())
+        self.clear_radiance_cache()
+#       self.clear_radiance_cache()
 
         # Setup HDRI / Environment
 #       # Setup HDRI / Environment
@@ -1591,6 +1591,8 @@ class HybridRenderer:
 #       self.last_pixel_delta_u = None
         self.last_pixel_delta_v = None
 #       self.last_pixel_delta_v = None
+        self.last_point_lights = None
+#       self.last_point_lights = None
         self.was_restir_active = False
 #       self.was_restir_active = False
         pass
@@ -1602,6 +1604,17 @@ class HybridRenderer:
 #       self.current_scene_index = index % len(self.scenes)
         self.set_scene(scene=self.scenes[self.current_scene_index])
 #       self.set_scene(scene=self.scenes[self.current_scene_index])
+        pass
+#       pass
+
+    def clear_radiance_cache(self) -> None:
+#   def clear_radiance_cache(self) -> None:
+        cache_entry_count: int = 131072
+#       cache_entry_count: int = 131072
+        cache_floats_per_entry: int = 12
+#       cache_floats_per_entry: int = 12
+        self.device.queue.write_buffer(self.ssbo_radiance_cache, 0, np.zeros(cache_entry_count * cache_floats_per_entry, dtype=np.float32).tobytes())
+#       self.device.queue.write_buffer(self.ssbo_radiance_cache, 0, np.zeros(cache_entry_count * cache_floats_per_entry, dtype=np.float32).tobytes())
         pass
 #       pass
 
@@ -2050,10 +2063,12 @@ class HybridRenderer:
 #   def render_to_screen(self, command_encoder: wgpu.GPUCommandEncoder, texture: wgpu.GPUTexture) -> None:
         # Composite Pass: draws texture over the window through hybrid_renderer_fs.slang, then submits the frame.
 #       # Composite Pass: draws texture over the window through hybrid_renderer_fs.slang, then submits the frame.
-        if "uRenderMode" in self.program_renderer:
-#       if "uRenderMode" in self.program_renderer:
+        if "uRenderMode" in self.program_renderer and self.last_uploaded_render_mode != self.render_mode.value:
+#       if "uRenderMode" in self.program_renderer and self.last_uploaded_render_mode != self.render_mode.value:
             self.program_renderer["uRenderMode"] = self.render_mode.value
 #           self.program_renderer["uRenderMode"] = self.render_mode.value
+            self.last_uploaded_render_mode = self.render_mode.value
+#           self.last_uploaded_render_mode = self.render_mode.value
         screen_view: wgpu.GPUTextureView = self.present_context.get_current_texture().create_view()
 #       screen_view: wgpu.GPUTextureView = self.present_context.get_current_texture().create_view()
         self.program_renderer.render(
@@ -2105,8 +2120,8 @@ class HybridRenderer:
 #       # Check for movement (Reset Accumulation)
         current_view_matrix = self.camera.get_view_matrix()
 #       current_view_matrix = self.camera.get_view_matrix()
-        if self.last_view_matrix is not None:
-#       if self.last_view_matrix is not None:
+        if self.last_view_matrix is not None and self.last_view_matrix is not current_view_matrix:
+#       if self.last_view_matrix is not None and self.last_view_matrix is not current_view_matrix:
             if not np.allclose(current_view_matrix, self.last_view_matrix, atol=1e-5):
 #           if not np.allclose(current_view_matrix, self.last_view_matrix, atol=1e-5):
                 self.frame_count = 1
@@ -2153,6 +2168,8 @@ class HybridRenderer:
 #           self.last_pixel_delta_u = None
             self.last_pixel_delta_v = None
 #           self.last_pixel_delta_v = None
+            self.last_point_lights = None
+#           self.last_point_lights = None
             self.was_restir_active = False
 #           self.was_restir_active = False
 
@@ -2220,54 +2237,52 @@ class HybridRenderer:
             self.program_shading["uTime"] = time
 #           self.program_shading["uTime"] = time
 
-        # Point Lights Setup
-#       # Point Lights Setup
+        # Point Lights Setup: compute power, sort, and cumulative probabilities once per frame
+#       # Point Lights Setup: compute power, sort, and cumulative probabilities once per frame
         point_lights: list[PointLight] = list(self.current_scene.get_point_lights(time=time))
 #       point_lights: list[PointLight] = list(self.current_scene.get_point_lights(time=time))
-
-        # Optimize by sorting lights by emission strength
-#       # Optimize by sorting lights by emission strength
-        def get_light_power(light: PointLight) -> float:
-#       def get_light_power(light: PointLight) -> float:
+        weighted_lights: list[tuple[float, PointLight]] = []
+#       weighted_lights: list[tuple[float, PointLight]] = []
+        for light in point_lights:
+#       for light in point_lights:
             c = light["color"]
 #           c = light["color"]
             r = light["radius"]
 #           r = light["radius"]
             luminance = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 #           luminance = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
-            return luminance * 4.0 * np.pi * r * r
-#           return luminance * 4.0 * np.pi * r * r
+            weighted_lights.append((luminance * 4.0 * np.pi * r * r, light))
+#           weighted_lights.append((luminance * 4.0 * np.pi * r * r, light))
 
-        point_lights.sort(key=get_light_power, reverse=True)
-#       point_lights.sort(key=get_light_power, reverse=True)
+        weighted_lights.sort(key=lambda item: item[0], reverse=True)
+#       weighted_lights.sort(key=lambda item: item[0], reverse=True)
         # Must match the fixed 10-element uPointLights array in the shading, ReSTIR, and NRC gather shaders.
 #       # Must match the fixed 10-element uPointLights array in the shading, ReSTIR, and NRC gather shaders.
-        point_lights = point_lights[:10]
-#       point_lights = point_lights[:10]
-        total_power = sum(get_light_power(light) for light in point_lights)
-#       total_power = sum(get_light_power(light) for light in point_lights)
+        weighted_lights = weighted_lights[:10]
+#       weighted_lights = weighted_lights[:10]
+        total_power: float = sum(item[0] for item in weighted_lights)
+#       total_power: float = sum(item[0] for item in weighted_lights)
+        num_point_lights: int = len(weighted_lights)
+#       num_point_lights: int = len(weighted_lights)
+        packed_lights: list[tuple[vec3f32, vec3f32, float, float, float]] = []
+#       packed_lights: list[tuple[vec3f32, vec3f32, float, float, float]] = []
+        cumulative_prob: float = 0.0
+#       cumulative_prob: float = 0.0
+        for power, light in weighted_lights:
+#       for power, light in weighted_lights:
+            prob: float = power / total_power if total_power > 0.0 else 1.0 / num_point_lights
+#           prob: float = power / total_power if total_power > 0.0 else 1.0 / num_point_lights
+            cumulative_prob += prob
+#           cumulative_prob += prob
+            packed_lights.append((light["position"], light["color"], light["radius"], prob, cumulative_prob))
+#           packed_lights.append((light["position"], light["color"], light["radius"], prob, cumulative_prob))
 
         if "uPointLightCount" in self.program_shading:
 #       if "uPointLightCount" in self.program_shading:
-            self.program_shading["uPointLightCount"] = len(point_lights)
-#           self.program_shading["uPointLightCount"] = len(point_lights)
-            cumulative_prob = 0.0
-#           cumulative_prob = 0.0
-            for i, light in enumerate(point_lights):
-#           for i, light in enumerate(point_lights):
-                pos = light["position"]
-#               pos = light["position"]
-                color = light["color"]
-#               color = light["color"]
-                r = light["radius"]
-#               r = light["radius"]
-                power = get_light_power(light)
-#               power = get_light_power(light)
-                prob = power / total_power if total_power > 0.0 else 1.0 / len(point_lights)
-#               prob = power / total_power if total_power > 0.0 else 1.0 / len(point_lights)
-                cumulative_prob += prob
-#               cumulative_prob += prob
-
+            self.program_shading["uPointLightCount"] = num_point_lights
+#           self.program_shading["uPointLightCount"] = num_point_lights
+            for i, (pos, color, r, prob, cdf) in enumerate(packed_lights):
+#           for i, (pos, color, r, prob, cdf) in enumerate(packed_lights):
                 if f"uPointLights[{i}].position" in self.program_shading:
 #               if f"uPointLights[{i}].position" in self.program_shading:
                     self.program_shading[f"uPointLights[{i}].position"] = pos
@@ -2278,8 +2293,8 @@ class HybridRenderer:
 #                   self.program_shading[f"uPointLights[{i}].radius"] = r
                     if f"uPointLights[{i}].cdf" in self.program_shading:
 #                   if f"uPointLights[{i}].cdf" in self.program_shading:
-                        self.program_shading[f"uPointLights[{i}].cdf"] = cumulative_prob
-#                       self.program_shading[f"uPointLights[{i}].cdf"] = cumulative_prob
+                        self.program_shading[f"uPointLights[{i}].cdf"] = cdf
+#                       self.program_shading[f"uPointLights[{i}].cdf"] = cdf
                         self.program_shading[f"uPointLights[{i}].pdf"] = prob
 #                       self.program_shading[f"uPointLights[{i}].pdf"] = prob
 
@@ -2478,24 +2493,10 @@ class HybridRenderer:
 #           # the training target would be built from placeholder material scalars on every textured surface.
             if "uPointLightCount" in self.program_nrc_gather:
 #           if "uPointLightCount" in self.program_nrc_gather:
-                self.program_nrc_gather["uPointLightCount"] = len(point_lights)
-#               self.program_nrc_gather["uPointLightCount"] = len(point_lights)
-                cumulative_prob = 0.0
-#               cumulative_prob = 0.0
-                for i, light in enumerate(point_lights):
-#               for i, light in enumerate(point_lights):
-                    pos = light["position"]
-#                   pos = light["position"]
-                    color = light["color"]
-#                   color = light["color"]
-                    r = light["radius"]
-#                   r = light["radius"]
-                    power = get_light_power(light)
-#                   power = get_light_power(light)
-                    prob = power / total_power if total_power > 0.0 else 1.0 / len(point_lights)
-#                   prob = power / total_power if total_power > 0.0 else 1.0 / len(point_lights)
-                    cumulative_prob += prob
-#                   cumulative_prob += prob
+                self.program_nrc_gather["uPointLightCount"] = num_point_lights
+#               self.program_nrc_gather["uPointLightCount"] = num_point_lights
+                for i, (pos, color, r, prob, cdf) in enumerate(packed_lights):
+#               for i, (pos, color, r, prob, cdf) in enumerate(packed_lights):
                     if f"uPointLights[{i}].position" in self.program_nrc_gather:
 #                   if f"uPointLights[{i}].position" in self.program_nrc_gather:
                         self.program_nrc_gather[f"uPointLights[{i}].position"] = pos
@@ -2506,8 +2507,8 @@ class HybridRenderer:
 #                       self.program_nrc_gather[f"uPointLights[{i}].radius"] = r
                         if f"uPointLights[{i}].cdf" in self.program_nrc_gather:
 #                       if f"uPointLights[{i}].cdf" in self.program_nrc_gather:
-                            self.program_nrc_gather[f"uPointLights[{i}].cdf"] = cumulative_prob
-#                           self.program_nrc_gather[f"uPointLights[{i}].cdf"] = cumulative_prob
+                            self.program_nrc_gather[f"uPointLights[{i}].cdf"] = cdf
+#                           self.program_nrc_gather[f"uPointLights[{i}].cdf"] = cdf
                             self.program_nrc_gather[f"uPointLights[{i}].pdf"] = prob
 #                           self.program_nrc_gather[f"uPointLights[{i}].pdf"] = prob
 
@@ -2551,8 +2552,8 @@ class HybridRenderer:
 
         cam_pos_tuple: tuple[float, float, float] = (float(self.camera.look_from[0]), float(self.camera.look_from[1]), float(self.camera.look_from[2]))
 #       cam_pos_tuple: tuple[float, float, float] = (float(self.camera.look_from[0]), float(self.camera.look_from[1]), float(self.camera.look_from[2]))
-        restir_active: bool = self.is_restir_enabled and len(point_lights) > 0
-#       restir_active: bool = self.is_restir_enabled and len(point_lights) > 0
+        restir_active: bool = self.is_restir_enabled and num_point_lights > 0
+#       restir_active: bool = self.is_restir_enabled and num_point_lights > 0
         if restir_active:
 #       if restir_active:
             self.ssbo_sample_reservoirs, self.ssbo_restir_temporal_reservoirs = self.ssbo_restir_temporal_reservoirs, self.ssbo_sample_reservoirs
@@ -2569,32 +2570,38 @@ class HybridRenderer:
 #           restir_gx: int = (w + 7) // 8
             restir_gy: int = (h + 7) // 8
 #           restir_gy: int = (h + 7) // 8
-            restir_reset: bool = self.is_scene_reset or (not self.was_restir_active)
-#           restir_reset: bool = self.is_scene_reset or (not self.was_restir_active)
-            num_lights: int = len(point_lights)
-#           num_lights: int = len(point_lights)
-            self.program_restir_di["uPointLightCount"] = num_lights
-#           self.program_restir_di["uPointLightCount"] = num_lights
-            cumulative_prob_restir: float = 0.0
-#           cumulative_prob_restir: float = 0.0
-            for i, light in enumerate(point_lights):
-#           for i, light in enumerate(point_lights):
-                power_r: float = get_light_power(light)
-#               power_r: float = get_light_power(light)
-                prob_r: float = power_r / total_power if total_power > 0.0 else 1.0 / num_lights
-#               prob_r: float = power_r / total_power if total_power > 0.0 else 1.0 / num_lights
-                cumulative_prob_restir += prob_r
-#               cumulative_prob_restir += prob_r
-                self.program_restir_di[f"uPointLights[{i}].position"] = light["position"]
-#               self.program_restir_di[f"uPointLights[{i}].position"] = light["position"]
-                self.program_restir_di[f"uPointLights[{i}].color"] = light["color"]
-#               self.program_restir_di[f"uPointLights[{i}].color"] = light["color"]
-                self.program_restir_di[f"uPointLights[{i}].radius"] = light["radius"]
-#               self.program_restir_di[f"uPointLights[{i}].radius"] = light["radius"]
-                self.program_restir_di[f"uPointLights[{i}].cdf"] = cumulative_prob_restir
-#               self.program_restir_di[f"uPointLights[{i}].cdf"] = cumulative_prob_restir
-                self.program_restir_di[f"uPointLights[{i}].pdf"] = prob_r
-#               self.program_restir_di[f"uPointLights[{i}].pdf"] = prob_r
+            prev_lights: list[tuple[vec3f32, vec3f32, float, float, float]] = self.last_point_lights if self.last_point_lights is not None else packed_lights
+#           prev_lights: list[tuple[vec3f32, vec3f32, float, float, float]] = self.last_point_lights if self.last_point_lights is not None else packed_lights
+            restir_reset: bool = self.is_scene_reset or (not self.was_restir_active) or (self.last_point_lights is None) or (len(prev_lights) != num_point_lights)
+#           restir_reset: bool = self.is_scene_reset or (not self.was_restir_active) or (self.last_point_lights is None) or (len(prev_lights) != num_point_lights)
+            self.program_restir_di["uPointLightCount"] = num_point_lights
+#           self.program_restir_di["uPointLightCount"] = num_point_lights
+            for i, (pos, color, r, prob, cdf) in enumerate(packed_lights):
+#           for i, (pos, color, r, prob, cdf) in enumerate(packed_lights):
+                self.program_restir_di[f"uPointLights[{i}].position"] = pos
+#               self.program_restir_di[f"uPointLights[{i}].position"] = pos
+                self.program_restir_di[f"uPointLights[{i}].color"] = color
+#               self.program_restir_di[f"uPointLights[{i}].color"] = color
+                self.program_restir_di[f"uPointLights[{i}].radius"] = r
+#               self.program_restir_di[f"uPointLights[{i}].radius"] = r
+                self.program_restir_di[f"uPointLights[{i}].cdf"] = cdf
+#               self.program_restir_di[f"uPointLights[{i}].cdf"] = cdf
+                self.program_restir_di[f"uPointLights[{i}].pdf"] = prob
+#               self.program_restir_di[f"uPointLights[{i}].pdf"] = prob
+            self.program_restir_di["uPreviousPointLightCount"] = len(prev_lights)
+#           self.program_restir_di["uPreviousPointLightCount"] = len(prev_lights)
+            for i, (pos, color, r, prob, cdf) in enumerate(prev_lights):
+#           for i, (pos, color, r, prob, cdf) in enumerate(prev_lights):
+                self.program_restir_di[f"uPreviousPointLights[{i}].position"] = pos
+#               self.program_restir_di[f"uPreviousPointLights[{i}].position"] = pos
+                self.program_restir_di[f"uPreviousPointLights[{i}].color"] = color
+#               self.program_restir_di[f"uPreviousPointLights[{i}].color"] = color
+                self.program_restir_di[f"uPreviousPointLights[{i}].radius"] = r
+#               self.program_restir_di[f"uPreviousPointLights[{i}].radius"] = r
+                self.program_restir_di[f"uPreviousPointLights[{i}].cdf"] = cdf
+#               self.program_restir_di[f"uPreviousPointLights[{i}].cdf"] = cdf
+                self.program_restir_di[f"uPreviousPointLights[{i}].pdf"] = prob
+#               self.program_restir_di[f"uPreviousPointLights[{i}].pdf"] = prob
             self.program_restir_di["uCameraGlobalPosition"] = cam_pos_tuple
 #           self.program_restir_di["uCameraGlobalPosition"] = cam_pos_tuple
             self.program_restir_di["uCurrentRayBase"] = current_ray_base_tuple
@@ -2652,6 +2659,8 @@ class HybridRenderer:
 #       self.last_pixel_delta_u = pixel_delta_u_tuple
         self.last_pixel_delta_v = pixel_delta_v_tuple
 #       self.last_pixel_delta_v = pixel_delta_v_tuple
+        self.last_point_lights = packed_lights
+#       self.last_point_lights = packed_lights
         self.was_restir_active = restir_active
 #       self.was_restir_active = restir_active
         self.is_scene_reset = False
@@ -2781,6 +2790,10 @@ class HybridRenderer:
 #           if self.is_nrc_enabled:
                 self.reset_neural_cache_weights()
 #               self.reset_neural_cache_weights()
+            else:
+#           else:
+                self.clear_radiance_cache()
+#               self.clear_radiance_cache()
             self.frame_count = 0
 #           self.frame_count = 0
         elif key == "R":
@@ -2811,6 +2824,10 @@ class HybridRenderer:
 #           if self.is_nrc_enabled:
                 self.reset_neural_cache_weights()
 #               self.reset_neural_cache_weights()
+            else:
+#           else:
+                self.clear_radiance_cache()
+#               self.clear_radiance_cache()
             self.frame_count = 0
 #           self.frame_count = 0
         elif key == "M":
@@ -2821,6 +2838,10 @@ class HybridRenderer:
 #           if self.is_nrc_enabled:
                 self.reset_neural_cache_weights()
 #               self.reset_neural_cache_weights()
+            else:
+#           else:
+                self.clear_radiance_cache()
+#               self.clear_radiance_cache()
             self.frame_count = 0
 #           self.frame_count = 0
         elif key == "TAB":
@@ -2855,6 +2876,8 @@ class HybridRenderer:
 #           self.last_pixel_delta_u = None
             self.last_pixel_delta_v = None
 #           self.last_pixel_delta_v = None
+            self.last_point_lights = None
+#           self.last_point_lights = None
             self.was_restir_active = False
 #           self.was_restir_active = False
         pass

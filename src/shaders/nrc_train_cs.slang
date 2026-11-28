@@ -622,8 +622,14 @@
         }
 //      }
 
-        // Store trained active weights and update Exponential Moving Average (EMA) weights
-//      // Store trained active weights and update Exponential Moving Average (EMA) weights
+        // Store trained active weights and update Exponential Moving Average (EMA) weights.
+//      // Store trained active weights and update Exponential Moving Average (EMA) weights.
+        // Warmup-adaptive blend (1/(step+1) floored at 0.05) avoids 100-frame lag right after scene reset while preserving steady-state 0.05 EMA.
+//      // Warmup-adaptive blend (1/(step+1) floored at 0.05) avoids 100-frame lag right after scene reset while preserving steady-state 0.05 EMA.
+        float emaBlend = max(0.05, 1.0 / float(uTrainingStep + 1u));
+//      float emaBlend = max(0.05, 1.0 / float(uTrainingStep + 1u));
+        float emaDecay = 1.0 - emaBlend;
+//      float emaDecay = 1.0 - emaBlend;
         for (uint segment = localIndex; segment < NRC_NETWORK_FLOAT4_COUNT; segment += THREAD_COUNT) {
 //      for (uint segment = localIndex; segment < NRC_NETWORK_FLOAT4_COUNT; segment += THREAD_COUNT) {
             float4 segmentWeights = nrcLoadSharedWeights(segment);
@@ -638,8 +644,8 @@
 //              if (parameterIndex < NRC_NETWORK_FLOAT_COUNT) {
                     neuralNetworkWeights[parameterIndex] = segmentWeights[lane];
 //                  neuralNetworkWeights[parameterIndex] = segmentWeights[lane];
-                    neuralNetworkWeights[NRC_EMA_WEIGHTS_OFFSET + parameterIndex] = 0.95 * neuralNetworkWeights[NRC_EMA_WEIGHTS_OFFSET + parameterIndex] + 0.05 * segmentWeights[lane];
-//                  neuralNetworkWeights[NRC_EMA_WEIGHTS_OFFSET + parameterIndex] = 0.95 * neuralNetworkWeights[NRC_EMA_WEIGHTS_OFFSET + parameterIndex] + 0.05 * segmentWeights[lane];
+                    neuralNetworkWeights[NRC_EMA_WEIGHTS_OFFSET + parameterIndex] = emaDecay * neuralNetworkWeights[NRC_EMA_WEIGHTS_OFFSET + parameterIndex] + emaBlend * segmentWeights[lane];
+//                  neuralNetworkWeights[NRC_EMA_WEIGHTS_OFFSET + parameterIndex] = emaDecay * neuralNetworkWeights[NRC_EMA_WEIGHTS_OFFSET + parameterIndex] + emaBlend * segmentWeights[lane];
                 }
 //              }
             }

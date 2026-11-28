@@ -344,21 +344,21 @@
     }
 //  }
 
-    public float3 evaluateReSTIRSurfaceIntegrand(ReSTIRSurface surf, int lightIndex, float3 lightSampleNormal, out float3 outLightDirection, out float outActualDistance) {
-//  public float3 evaluateReSTIRSurfaceIntegrand(ReSTIRSurface surf, int lightIndex, float3 lightSampleNormal, out float3 outLightDirection, out float outActualDistance) {
+    public float3 evaluateReSTIRSurfaceIntegrandForLight(ReSTIRSurface surf, PointLight light, float3 lightSampleNormal, out float3 outLightDirection, out float outActualDistance) {
+//  public float3 evaluateReSTIRSurfaceIntegrandForLight(ReSTIRSurface surf, PointLight light, float3 lightSampleNormal, out float3 outLightDirection, out float outActualDistance) {
         outLightDirection = float3(0.0, 1.0, 0.0);
 //      outLightDirection = float3(0.0, 1.0, 0.0);
         outActualDistance = 0.0;
 //      outActualDistance = 0.0;
-        if (lightIndex < 0 || lightIndex >= uPointLightCount || surf.normalDotView <= 0.0) return float3(0.0);
-//      if (lightIndex < 0 || lightIndex >= uPointLightCount || surf.normalDotView <= 0.0) return float3(0.0);
+        if (surf.normalDotView <= 0.0) return float3(0.0);
+//      if (surf.normalDotView <= 0.0) return float3(0.0);
 
-        float3 lightPosition = uPointLights[lightIndex].position;
-//      float3 lightPosition = uPointLights[lightIndex].position;
-        float lightRadius = uPointLights[lightIndex].radius;
-//      float lightRadius = uPointLights[lightIndex].radius;
-        float lightPdf = uPointLights[lightIndex].pdf;
-//      float lightPdf = uPointLights[lightIndex].pdf;
+        float3 lightPosition = light.position;
+//      float3 lightPosition = light.position;
+        float lightRadius = light.radius;
+//      float lightRadius = light.radius;
+        float lightPdf = light.pdf;
+//      float lightPdf = light.pdf;
         float3 sampledLightPoint = lightPosition + lightSampleNormal * lightRadius;
 //      float3 sampledLightPoint = lightPosition + lightSampleNormal * lightRadius;
 
@@ -457,8 +457,38 @@
 //      float misWeightNee = (sumOfSquaredPdfs > 0.0) ? ((lightPdfSolidAngle * lightPdfSolidAngle) / sumOfSquaredPdfs) : 0.0;
         float areaToSolidAngleJacobian = pdfLightArea / max(lightPdfSolidAngle, RESTIR_NEE_PDF_EPSILON);
 //      float areaToSolidAngleJacobian = pdfLightArea / max(lightPdfSolidAngle, RESTIR_NEE_PDF_EPSILON);
-        return uPointLights[lightIndex].color * bsdfValue * cosSurfaceAngle * areaToSolidAngleJacobian * misWeightNee;
-//      return uPointLights[lightIndex].color * bsdfValue * cosSurfaceAngle * areaToSolidAngleJacobian * misWeightNee;
+        return light.color * bsdfValue * cosSurfaceAngle * areaToSolidAngleJacobian * misWeightNee;
+//      return light.color * bsdfValue * cosSurfaceAngle * areaToSolidAngleJacobian * misWeightNee;
+    }
+//  }
+
+    public float3 evaluateReSTIRSurfaceIntegrand(ReSTIRSurface surf, int lightIndex, float3 lightSampleNormal, out float3 outLightDirection, out float outActualDistance) {
+//  public float3 evaluateReSTIRSurfaceIntegrand(ReSTIRSurface surf, int lightIndex, float3 lightSampleNormal, out float3 outLightDirection, out float outActualDistance) {
+        if (lightIndex < 0 || lightIndex >= uPointLightCount) {
+//      if (lightIndex < 0 || lightIndex >= uPointLightCount) {
+            outLightDirection = float3(0.0, 1.0, 0.0);
+//          outLightDirection = float3(0.0, 1.0, 0.0);
+            outActualDistance = 0.0;
+//          outActualDistance = 0.0;
+            return float3(0.0);
+//          return float3(0.0);
+        }
+//      }
+        return evaluateReSTIRSurfaceIntegrandForLight(surf, uPointLights[lightIndex], lightSampleNormal, outLightDirection, outActualDistance);
+//      return evaluateReSTIRSurfaceIntegrandForLight(surf, uPointLights[lightIndex], lightSampleNormal, outLightDirection, outActualDistance);
+    }
+//  }
+
+    public float evaluateReSTIRSurfaceTargetPdfForLight(ReSTIRSurface surf, PointLight light, float3 lightSampleNormal) {
+//  public float evaluateReSTIRSurfaceTargetPdfForLight(ReSTIRSurface surf, PointLight light, float3 lightSampleNormal) {
+        float3 unusedDir;
+//      float3 unusedDir;
+        float unusedDist;
+//      float unusedDist;
+        float3 integrand = evaluateReSTIRSurfaceIntegrandForLight(surf, light, lightSampleNormal, unusedDir, unusedDist);
+//      float3 integrand = evaluateReSTIRSurfaceIntegrandForLight(surf, light, lightSampleNormal, unusedDir, unusedDist);
+        return restirLuminance(integrand);
+//      return restirLuminance(integrand);
     }
 //  }
 

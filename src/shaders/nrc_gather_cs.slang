@@ -286,6 +286,14 @@
 //      int stack[64];
         int stackPointer = 0;
 //      int stackPointer = 0;
+        Node rootNode = nodes[0];
+//      Node rootNode = nodes[0];
+        if (!intersectAABB(origin, invDir, rootNode.aabbMinAndLeftChild.xyz, rootNode.aabbMaxAndRightChild.xyz, maxDistance)) {
+//      if (!intersectAABB(origin, invDir, rootNode.aabbMinAndLeftChild.xyz, rootNode.aabbMaxAndRightChild.xyz, maxDistance)) {
+            return false;
+//          return false;
+        }
+//      }
         stack[stackPointer++] = 0;
 //      stack[stackPointer++] = 0;
 
@@ -295,13 +303,6 @@
 //          int nodeIndex = stack[--stackPointer];
             Node node = nodes[nodeIndex];
 //          Node node = nodes[nodeIndex];
-
-            if (!intersectAABB(origin, invDir, node.aabbMinAndLeftChild.xyz, node.aabbMaxAndRightChild.xyz, maxDistance)) {
-//          if (!intersectAABB(origin, invDir, node.aabbMinAndLeftChild.xyz, node.aabbMaxAndRightChild.xyz, maxDistance)) {
-                continue;
-//              continue;
-            }
-//          }
 
             if (node.aabbMinAndLeftChild.w < 0.0) {
 //          if (node.aabbMinAndLeftChild.w < 0.0) {
@@ -361,12 +362,34 @@
 //              }
             } else {
 //          } else {
+                int leftChildIndex = int(node.aabbMinAndLeftChild.w);
+//              int leftChildIndex = int(node.aabbMinAndLeftChild.w);
+                int rightChildIndex = int(node.aabbMaxAndRightChild.w);
+//              int rightChildIndex = int(node.aabbMaxAndRightChild.w);
+                Node leftChild = nodes[leftChildIndex];
+//              Node leftChild = nodes[leftChildIndex];
+                Node rightChild = nodes[rightChildIndex];
+//              Node rightChild = nodes[rightChildIndex];
+                float leftDist = aabbEntryDistance(origin, invDir, leftChild.aabbMinAndLeftChild.xyz, leftChild.aabbMaxAndRightChild.xyz, maxDistance);
+//              float leftDist = aabbEntryDistance(origin, invDir, leftChild.aabbMinAndLeftChild.xyz, leftChild.aabbMaxAndRightChild.xyz, maxDistance);
+                float rightDist = aabbEntryDistance(origin, invDir, rightChild.aabbMinAndLeftChild.xyz, rightChild.aabbMaxAndRightChild.xyz, maxDistance);
+//              float rightDist = aabbEntryDistance(origin, invDir, rightChild.aabbMinAndLeftChild.xyz, rightChild.aabbMaxAndRightChild.xyz, maxDistance);
                 if (stackPointer < 62) {
 //              if (stackPointer < 62) {
-                    stack[stackPointer++] = int(node.aabbMinAndLeftChild.w);
-//                  stack[stackPointer++] = int(node.aabbMinAndLeftChild.w);
-                    stack[stackPointer++] = int(node.aabbMaxAndRightChild.w);
-//                  stack[stackPointer++] = int(node.aabbMaxAndRightChild.w);
+                    bool isLeftNearer = leftDist < rightDist;
+//                  bool isLeftNearer = leftDist < rightDist;
+                    if (max(leftDist, rightDist) < INF) {
+//                  if (max(leftDist, rightDist) < INF) {
+                        stack[stackPointer++] = isLeftNearer ? rightChildIndex : leftChildIndex;
+//                      stack[stackPointer++] = isLeftNearer ? rightChildIndex : leftChildIndex;
+                    }
+//                  }
+                    if (min(leftDist, rightDist) < INF) {
+//                  if (min(leftDist, rightDist) < INF) {
+                        stack[stackPointer++] = isLeftNearer ? leftChildIndex : rightChildIndex;
+//                      stack[stackPointer++] = isLeftNearer ? leftChildIndex : rightChildIndex;
+                    }
+//                  }
                 }
 //              }
             }
@@ -406,13 +429,30 @@
 //      float3 invDir = 1.0 / safeDirection;
         int stack[64];
 //      int stack[64];
+        float distStack[64];
+//      float distStack[64];
         int stackPointer = 0;
 //      int stackPointer = 0;
-        stack[stackPointer++] = 0;
-//      stack[stackPointer++] = 0;
 
         float closestDist = maxDistance;
 //      float closestDist = maxDistance;
+        Node rootNode = nodes[0];
+//      Node rootNode = nodes[0];
+        float rootDist = aabbEntryDistance(origin, invDir, rootNode.aabbMinAndLeftChild.xyz, rootNode.aabbMaxAndRightChild.xyz, closestDist);
+//      float rootDist = aabbEntryDistance(origin, invDir, rootNode.aabbMinAndLeftChild.xyz, rootNode.aabbMaxAndRightChild.xyz, closestDist);
+        if (rootDist >= closestDist) {
+//      if (rootDist >= closestDist) {
+            return false;
+//          return false;
+        }
+//      }
+        stack[stackPointer] = 0;
+//      stack[stackPointer] = 0;
+        distStack[stackPointer] = rootDist;
+//      distStack[stackPointer] = rootDist;
+        stackPointer++;
+//      stackPointer++;
+
         int hitTriangle = -1;
 //      int hitTriangle = -1;
         float bestU = 0.0;
@@ -424,17 +464,18 @@
 
         while (stackPointer > 0) {
 //      while (stackPointer > 0) {
-            int nodeIndex = stack[--stackPointer];
-//          int nodeIndex = stack[--stackPointer];
-            Node node = nodes[nodeIndex];
-//          Node node = nodes[nodeIndex];
-
-            if (!intersectAABB(origin, invDir, node.aabbMinAndLeftChild.xyz, node.aabbMaxAndRightChild.xyz, closestDist)) {
-//          if (!intersectAABB(origin, invDir, node.aabbMinAndLeftChild.xyz, node.aabbMaxAndRightChild.xyz, closestDist)) {
+            stackPointer--;
+//          stackPointer--;
+            if (distStack[stackPointer] >= closestDist) {
+//          if (distStack[stackPointer] >= closestDist) {
                 continue;
 //              continue;
             }
 //          }
+            int nodeIndex = stack[stackPointer];
+//          int nodeIndex = stack[stackPointer];
+            Node node = nodes[nodeIndex];
+//          Node node = nodes[nodeIndex];
 
             if (node.aabbMinAndLeftChild.w < 0.0) {
 //          if (node.aabbMinAndLeftChild.w < 0.0) {
@@ -518,18 +559,30 @@
 //              float rightChildDistance = aabbEntryDistance(origin, invDir, rightChild.aabbMinAndLeftChild.xyz, rightChild.aabbMaxAndRightChild.xyz, closestDist);
                 bool isLeftNearer = leftChildDistance < rightChildDistance;
 //              bool isLeftNearer = leftChildDistance < rightChildDistance;
+                float farChildDistance = isLeftNearer ? rightChildDistance : leftChildDistance;
+//              float farChildDistance = isLeftNearer ? rightChildDistance : leftChildDistance;
+                float nearChildDistance = isLeftNearer ? leftChildDistance : rightChildDistance;
+//              float nearChildDistance = isLeftNearer ? leftChildDistance : rightChildDistance;
                 if (stackPointer < 62) {
 //              if (stackPointer < 62) {
-                    if (max(leftChildDistance, rightChildDistance) < INF) {
-//                  if (max(leftChildDistance, rightChildDistance) < INF) {
-                        stack[stackPointer++] = isLeftNearer ? rightChildIndex : leftChildIndex;
-//                      stack[stackPointer++] = isLeftNearer ? rightChildIndex : leftChildIndex;
+                    if (farChildDistance < closestDist) {
+//                  if (farChildDistance < closestDist) {
+                        stack[stackPointer] = isLeftNearer ? rightChildIndex : leftChildIndex;
+//                      stack[stackPointer] = isLeftNearer ? rightChildIndex : leftChildIndex;
+                        distStack[stackPointer] = farChildDistance;
+//                      distStack[stackPointer] = farChildDistance;
+                        stackPointer++;
+//                      stackPointer++;
                     }
 //                  }
-                    if (min(leftChildDistance, rightChildDistance) < INF) {
-//                  if (min(leftChildDistance, rightChildDistance) < INF) {
-                        stack[stackPointer++] = isLeftNearer ? leftChildIndex : rightChildIndex;
-//                      stack[stackPointer++] = isLeftNearer ? leftChildIndex : rightChildIndex;
+                    if (nearChildDistance < closestDist) {
+//                  if (nearChildDistance < closestDist) {
+                        stack[stackPointer] = isLeftNearer ? leftChildIndex : rightChildIndex;
+//                      stack[stackPointer] = isLeftNearer ? leftChildIndex : rightChildIndex;
+                        distStack[stackPointer] = nearChildDistance;
+//                      distStack[stackPointer] = nearChildDistance;
+                        stackPointer++;
+//                      stackPointer++;
                     }
 //                  }
                 }
@@ -647,22 +700,44 @@
 //          outAlbedo *= pow(uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexAlbedo), textureLodLevel).rgb, float3(2.2));
         }
 //      }
+        float sampledOrmLayer = -10.0;
+//      float sampledOrmLayer = -10.0;
+        float4 cachedOrm = float4(0.0);
+//      float4 cachedOrm = float4(0.0);
         if (material.textureIndexRoughness > -0.5) {
 //      if (material.textureIndexRoughness > -0.5) {
-            outRoughness = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexRoughness), textureLodLevel).r;
-//          outRoughness = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexRoughness), textureLodLevel).r;
+            sampledOrmLayer = material.textureIndexRoughness;
+//          sampledOrmLayer = material.textureIndexRoughness;
+            cachedOrm = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, sampledOrmLayer), textureLodLevel);
+//          cachedOrm = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, sampledOrmLayer), textureLodLevel);
+            outRoughness = cachedOrm.r;
+//          outRoughness = cachedOrm.r;
         }
 //      }
         if (material.textureIndexMetallic > -0.5) {
 //      if (material.textureIndexMetallic > -0.5) {
-            outMetallic = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexMetallic), textureLodLevel).g;
-//          outMetallic = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexMetallic), textureLodLevel).g;
+            if (abs(material.textureIndexMetallic - sampledOrmLayer) >= 0.25) {
+//          if (abs(material.textureIndexMetallic - sampledOrmLayer) >= 0.25) {
+                sampledOrmLayer = material.textureIndexMetallic;
+//              sampledOrmLayer = material.textureIndexMetallic;
+                cachedOrm = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, sampledOrmLayer), textureLodLevel);
+//              cachedOrm = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, sampledOrmLayer), textureLodLevel);
+            }
+//          }
+            outMetallic = cachedOrm.g;
+//          outMetallic = cachedOrm.g;
         }
 //      }
         if (material.textureIndexTransmission > -0.5) {
 //      if (material.textureIndexTransmission > -0.5) {
-            outTransmission *= uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexTransmission), textureLodLevel).b;
-//          outTransmission *= uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexTransmission), textureLodLevel).b;
+            float transTex = (abs(material.textureIndexTransmission - sampledOrmLayer) < 0.25)
+//          float transTex = (abs(material.textureIndexTransmission - sampledOrmLayer) < 0.25)
+                ? cachedOrm.b
+//              ? cachedOrm.b
+                : uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexTransmission), textureLodLevel).b;
+//              : uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexTransmission), textureLodLevel).b;
+            outTransmission *= transTex;
+//          outTransmission *= transTex;
         }
 //      }
         outRoughness = max(outRoughness, MIN_ROUGHNESS);
@@ -1017,6 +1092,12 @@
 //      float currentDistance = length(toSurface);
         float3 currentIncomingDir = (dot(toSurface, toSurface) > 1.0e-12) ? normalize(toSurface) : -currentNormal;
 //      float3 currentIncomingDir = (dot(toSurface, toSurface) > 1.0e-12) ? normalize(toSurface) : -currentNormal;
+        if (dot(currentIncomingDir, currentNormal) >= 0.0) {
+//      if (dot(currentIncomingDir, currentNormal) >= 0.0) {
+            currentNormal = -currentNormal;
+//          currentNormal = -currentNormal;
+        }
+//      }
         // U and V are packed into the w channels of the normal and tangent targets, matching the
 //      // U and V are packed into the w channels of the normal and tangent targets, matching the
         // reconstruction hybrid_shading_cs.slang does for its own depth-0 vertex.
@@ -1088,13 +1169,6 @@
 
             if (isCacheable) {
 //          if (isCacheable) {
-                float3 targetRadiance = computeTrainingTarget(currentPoint, currentNormal, currentIncomingDir,
-//              float3 targetRadiance = computeTrainingTarget(currentPoint, currentNormal, currentIncomingDir,
-                                                            currentAlbedo, effectiveRoughness, effectiveMetallic,
-//                                                          currentAlbedo, effectiveRoughness, effectiveMetallic,
-                                                            effectiveTransmission);
-//                                                          effectiveTransmission);
-
                 float acceptanceProb = 1.0;
 //              float acceptanceProb = 1.0;
 
@@ -1109,12 +1183,19 @@
                 }
 //              }
 
-                // Stratified sampling (adaptive Russian-roulette acceptance): rejecting here pushes the
-//              // Stratified sampling (adaptive Russian-roulette acceptance): rejecting here pushes the
-                // record deeper along the path instead of throwing the whole path away.
-//              // record deeper along the path instead of throwing the whole path away.
+                // Stratified sampling (adaptive Russian-roulette acceptance): deciding before computing the
+//              // Stratified sampling (adaptive Russian-roulette acceptance): deciding before computing the
+                // target avoids tracing shadow/bounce rays for rejected bounce-0 vertices.
+//              // target avoids tracing shadow/bounce rays for rejected bounce-0 vertices.
                 if (randFloat() < acceptanceProb) {
 //              if (randFloat() < acceptanceProb) {
+                    float3 targetRadiance = computeTrainingTarget(currentPoint, currentNormal, currentIncomingDir,
+//                  float3 targetRadiance = computeTrainingTarget(currentPoint, currentNormal, currentIncomingDir,
+                                                                currentAlbedo, effectiveRoughness, effectiveMetallic,
+//                                                              currentAlbedo, effectiveRoughness, effectiveMetallic,
+                                                                effectiveTransmission);
+//                                                              effectiveTransmission);
+
                     // Capacity invariant: this pass is dispatched as 128 workgroups of 64 invocations
 //                  // Capacity invariant: this pass is dispatched as 128 workgroups of 64 invocations
                     // (8192 total) and each invocation stores at most one record before breaking out of

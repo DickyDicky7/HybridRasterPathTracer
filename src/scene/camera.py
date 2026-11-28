@@ -63,11 +63,38 @@ class Camera:
 #           far=self.far,
         )
 #       )
+        self._initialized_look_at: bool = False
+#       self._initialized_look_at: bool = False
+        self._cached_view_pose: tuple[float, ...] | None = None
+#       self._cached_view_pose: tuple[float, ...] | None = None
+        self._cached_view_matrix: rr.Matrix44 | None = None
+#       self._cached_view_matrix: rr.Matrix44 | None = None
+        self._cached_basis_pose: tuple[float, ...] | None = None
+#       self._cached_basis_pose: tuple[float, ...] | None = None
+        self._cached_basis_vectors: tuple[rr.Vector3, rr.Vector3, rr.Vector3] | None = None
+#       self._cached_basis_vectors: tuple[rr.Vector3, rr.Vector3, rr.Vector3] | None = None
         pass
 #       pass
 
+    def _pose_key(self) -> tuple[float, ...]:
+#   def _pose_key(self) -> tuple[float, ...]:
+        return (
+#       return (
+            float(self.look_from[0]), float(self.look_from[1]), float(self.look_from[2]),
+#           float(self.look_from[0]), float(self.look_from[1]), float(self.look_from[2]),
+            float(self.look_at[0]), float(self.look_at[1]), float(self.look_at[2]),
+#           float(self.look_at[0]), float(self.look_at[1]), float(self.look_at[2]),
+            float(self.view_up[0]), float(self.view_up[1]), float(self.view_up[2]),
+#           float(self.view_up[0]), float(self.view_up[1]), float(self.view_up[2]),
+        )
+#       )
+
     def update(self, frame_time: float, key_state: dict[str, bool]) -> None:
 #   def update(self, frame_time: float, key_state: dict[str, bool]) -> None:
+        if self._initialized_look_at and not any(key_state.values()):
+#       if self._initialized_look_at and not any(key_state.values()):
+            return
+#           return
         # Rotation from Keys
 #       # Rotation from Keys
         rotation_speed: float = 2.0 * frame_time
@@ -128,13 +155,21 @@ class Camera:
 #       # Re-calculate LookAt for Matrix
         self.look_at = self.look_from + forward
 #       self.look_at = self.look_from + forward
+        self._initialized_look_at = True
+#       self._initialized_look_at = True
         pass
 #       pass
 
     def get_view_matrix(self) -> rr.Matrix44:
 #   def get_view_matrix(self) -> rr.Matrix44:
-        return rr.Matrix44.look_at(
-#       return rr.Matrix44.look_at(
+        pose_key: tuple[float, ...] = self._pose_key()
+#       pose_key: tuple[float, ...] = self._pose_key()
+        if self._cached_view_matrix is not None and self._cached_view_pose == pose_key:
+#       if self._cached_view_matrix is not None and self._cached_view_pose == pose_key:
+            return self._cached_view_matrix
+#           return self._cached_view_matrix
+        self._cached_view_matrix = rr.Matrix44.look_at(
+#       self._cached_view_matrix = rr.Matrix44.look_at(
             eye=self.look_from,
 #           eye=self.look_from,
             target=self.look_at,
@@ -143,6 +178,10 @@ class Camera:
 #           up=self.view_up,
         )
 #       )
+        self._cached_view_pose = pose_key
+#       self._cached_view_pose = pose_key
+        return self._cached_view_matrix
+#       return self._cached_view_matrix
 
     def get_projection_matrix(self, jitter: vec2f32 = (0.0, 0.0), window_size: vec2i32 = (800, 600)) -> rr.Matrix44:
 #   def get_projection_matrix(self, jitter: vec2f32 = (0.0, 0.0), window_size: vec2i32 = (800, 600)) -> rr.Matrix44:
@@ -187,11 +226,21 @@ class Camera:
 #       # U: Camera Right Vector
         # V: Camera Up Vector
 #       # V: Camera Up Vector
+        pose_key: tuple[float, ...] = self._pose_key()
+#       pose_key: tuple[float, ...] = self._pose_key()
+        if self._cached_basis_vectors is not None and self._cached_basis_pose == pose_key:
+#       if self._cached_basis_vectors is not None and self._cached_basis_pose == pose_key:
+            return self._cached_basis_vectors
+#           return self._cached_basis_vectors
         cam_w: rr.Vector3 = rr.vector.normalize(self.look_from - self.look_at)
 #       cam_w: rr.Vector3 = rr.vector.normalize(self.look_from - self.look_at)
         cam_u: rr.Vector3 = rr.vector.normalize(rr.vector3.cross(self.view_up, cam_w))
 #       cam_u: rr.Vector3 = rr.vector.normalize(rr.vector3.cross(self.view_up, cam_w))
         cam_v: rr.Vector3 = rr.vector3.cross(cam_w, cam_u)
 #       cam_v: rr.Vector3 = rr.vector3.cross(cam_w, cam_u)
-        return cam_u, cam_v, cam_w
-#       return cam_u, cam_v, cam_w
+        self._cached_basis_vectors = (cam_u, cam_v, cam_w)
+#       self._cached_basis_vectors = (cam_u, cam_v, cam_w)
+        self._cached_basis_pose = pose_key
+#       self._cached_basis_pose = pose_key
+        return self._cached_basis_vectors
+#       return self._cached_basis_vectors

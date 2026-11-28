@@ -92,6 +92,8 @@
         float CP = -C2 / P;
 //      float CP = -C2 / P;
 
+        x = max(x, float3(0.0));
+//      x = max(x, float3(0.0));
         // Per-channel masks select which of the three segments each value falls into.
 //      // Per-channel masks select which of the three segments each value falls into.
         float3 w0 = 1.0 - smoothstep(float3(0.0), float3(m), x);

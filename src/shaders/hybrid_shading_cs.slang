@@ -263,8 +263,8 @@
 
     // Hardcoded Math Constants (EPSILON_MATH / EPSILON_DOT come from principled_bsdf)
 //  // Hardcoded Math Constants (EPSILON_MATH / EPSILON_DOT come from principled_bsdf)
-    static const float EPSILON_RAND = 0.999;
-//  static const float EPSILON_RAND = 0.999;
+    static const float EPSILON_RAND = 0.99999994;
+//  static const float EPSILON_RAND = 0.99999994;
     static const int MAX_BOUNCES = 32;
 //  static const int MAX_BOUNCES = 32;
 
@@ -1210,20 +1210,36 @@
 //          albedo *= pow(uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexAlbedo), textureLodLevel).rgb, float3(2.2));
         }
 //      }
+        float sampledOrmLayer = -10.0;
+//      float sampledOrmLayer = -10.0;
+        float4 cachedOrm = float4(0.0);
+//      float4 cachedOrm = float4(0.0);
         if (material.textureIndexRoughness > -0.5) {
 //      if (material.textureIndexRoughness > -0.5) {
             // Packed ORM layer: roughness is in the R channel
 //          // Packed ORM layer: roughness is in the R channel
-            roughness = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexRoughness), textureLodLevel).r;
-//          roughness = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexRoughness), textureLodLevel).r;
+            sampledOrmLayer = material.textureIndexRoughness;
+//          sampledOrmLayer = material.textureIndexRoughness;
+            cachedOrm = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, sampledOrmLayer), textureLodLevel);
+//          cachedOrm = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, sampledOrmLayer), textureLodLevel);
+            roughness = cachedOrm.r;
+//          roughness = cachedOrm.r;
         }
 //      }
         if (material.textureIndexMetallic > -0.5) {
 //      if (material.textureIndexMetallic > -0.5) {
             // Packed ORM layer: metallic is in the G channel
 //          // Packed ORM layer: metallic is in the G channel
-            metallic = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexMetallic), textureLodLevel).g;
-//          metallic = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexMetallic), textureLodLevel).g;
+            if (abs(material.textureIndexMetallic - sampledOrmLayer) >= 0.25) {
+//          if (abs(material.textureIndexMetallic - sampledOrmLayer) >= 0.25) {
+                sampledOrmLayer = material.textureIndexMetallic;
+//              sampledOrmLayer = material.textureIndexMetallic;
+                cachedOrm = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, sampledOrmLayer), textureLodLevel);
+//              cachedOrm = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, sampledOrmLayer), textureLodLevel);
+            }
+//          }
+            metallic = cachedOrm.g;
+//          metallic = cachedOrm.g;
         }
 //      }
 
@@ -1231,8 +1247,14 @@
 //      if (material.textureIndexTransmission > -0.5) {
             // Packed ORM layer: transmission is in the B channel
 //          // Packed ORM layer: transmission is in the B channel
-            material.transmission *= uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexTransmission), textureLodLevel).b;
-//          material.transmission *= uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexTransmission), textureLodLevel).b;
+            float transTex = (abs(material.textureIndexTransmission - sampledOrmLayer) < 0.25)
+//          float transTex = (abs(material.textureIndexTransmission - sampledOrmLayer) < 0.25)
+                ? cachedOrm.b
+//              ? cachedOrm.b
+                : uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexTransmission), textureLodLevel).b;
+//              : uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexTransmission), textureLodLevel).b;
+            material.transmission *= transTex;
+//          material.transmission *= transTex;
         }
 //      }
         // Hand the resolved value back. computeMain() gates ReSTIR and the Neural Radiance Cache on it, and
@@ -1933,12 +1955,12 @@
 //                          float sumOfSquaredPdfs = lightPdfSolidAngle * lightPdfSolidAngle + phaseValue * phaseValue;
                             float misWeightNee = (sumOfSquaredPdfs > 0.0) ? (lightPdfSolidAngle * lightPdfSolidAngle) / sumOfSquaredPdfs : 0.0;
 //                          float misWeightNee = (sumOfSquaredPdfs > 0.0) ? (lightPdfSolidAngle * lightPdfSolidAngle) / sumOfSquaredPdfs : 0.0;
-                            float3 directLight = uPointLights[selectedLightIndex].color * phaseValue * shadowTransmittance / max(lightPdfSolidAngle, NEE_PDF_EPSILON);
-//                          float3 directLight = uPointLights[selectedLightIndex].color * phaseValue * shadowTransmittance / max(lightPdfSolidAngle, NEE_PDF_EPSILON);
+                            float3 directLight = uPointLights[selectedLightIndex].color * phaseValue * shadowTransmittance * misWeightNee / max(lightPdfSolidAngle, NEE_PDF_EPSILON);
+//                          float3 directLight = uPointLights[selectedLightIndex].color * phaseValue * shadowTransmittance * misWeightNee / max(lightPdfSolidAngle, NEE_PDF_EPSILON);
                             directLight = min(directLight, float3(NEE_DIRECT_LIGHT_CLAMP));
 //                          directLight = min(directLight, float3(NEE_DIRECT_LIGHT_CLAMP));
-                            accumulatedColor += attenuation * mediumAlbedo * directLight * misWeightNee;
-//                          accumulatedColor += attenuation * mediumAlbedo * directLight * misWeightNee;
+                            accumulatedColor += attenuation * mediumAlbedo * directLight;
+//                          accumulatedColor += attenuation * mediumAlbedo * directLight;
                         }
 //                      }
                     }
@@ -2200,40 +2222,6 @@
             bool executeReSTIR = (depth == 0) && (uReSTIREnabled != 0) && (uPointLightCount > 0) && !isSpecularDelta && (transmission <= 0.0);
 //          bool executeReSTIR = (depth == 0) && (uReSTIREnabled != 0) && (uPointLightCount > 0) && !isSpecularDelta && (transmission <= 0.0);
 
-            // Variable Rate Tracing rate class for this pixel, and whether it owns the ray this frame.
-//          // Variable Rate Tracing rate class for this pixel, and whether it owns the ray this frame.
-            // Classified outside the ReSTIR gate on purpose. The rate only changes tracing behaviour
-//          // Classified outside the ReSTIR gate on purpose. The rate only changes tracing behaviour
-            // inside that block -- skipping a pixel's own light sample is only safe when reservoir reuse
-//          // inside that block -- skipping a pixel's own light sample is only safe when reservoir reuse
-            // can cover for it -- but the heatmap is a pure visualization and must still draw when
-//          // can cover for it -- but the heatmap is a pure visualization and must still draw when
-            // reuse is switched off, otherwise the uVRTVisualize toggle is a silent no-op.
-//          // reuse is switched off, otherwise the uVRTVisualize toggle is a silent no-op.
-            uint vrtRate = VRT_RATE_1X1;
-//          uint vrtRate = VRT_RATE_1X1;
-            bool isActiveTrace = true;
-//          bool isActiveTrace = true;
-            if (depth == 0) {
-//          if (depth == 0) {
-                // Pass the texture-resolved emission, not the raw material.emissive scalar, which is a
-//              // Pass the texture-resolved emission, not the raw material.emissive scalar, which is a
-                // placeholder on any material carrying an emissive map (same caveat as metallic above).
-//              // placeholder on any material carrying an emissive map (same caveat as metallic above).
-                // In practice this argument is always 0.0: scatterPrincipled returns false on an emissive
-//              // In practice this argument is always 0.0: scatterPrincipled returns false on an emissive
-                // surface, so the loop breaks before reaching here and the classifier's emitter branch is
-//              // surface, so the loop breaks before reaching here and the classifier's emitter branch is
-                // unreachable -- Experiment001's "emitters get full rate" rule holds trivially. Kept
-//              // unreachable -- Experiment001's "emitters get full rate" rule holds trivially. Kept
-                // correct-by-construction so the branch behaves if emitters ever stop terminating a path.
-//              // correct-by-construction so the branch behaves if emitters ever stop terminating a path.
-                vrtRate = classifyPixelTracingRate(rayHitResult.hitSurfaceNormal, roughness, metallic, transmission, maxVec3(emission));
-//              vrtRate = classifyPixelTracingRate(rayHitResult.hitSurfaceNormal, roughness, metallic, transmission, maxVec3(emission));
-                isActiveTrace = isPixelActiveForVRT(uint(pixelCoordinates.x), uint(pixelCoordinates.y), vrtRate, uCacheFrameCounter);
-//              isActiveTrace = isPixelActiveForVRT(uint(pixelCoordinates.x), uint(pixelCoordinates.y), vrtRate, uCacheFrameCounter);
-            }
-//          }
             if (executeReSTIR) {
 //          if (executeReSTIR) {
                 uint pixelIndex = uint(pixelCoordinates.y * uResolution.x + pixelCoordinates.x);
@@ -2293,10 +2281,14 @@
             }
 //          }
 
-            // Variable Rate Tracing heatmap overlay
-//          // Variable Rate Tracing heatmap overlay
+            // Variable Rate Tracing heatmap overlay (only classified when the visualization toggle is active).
+//          // Variable Rate Tracing heatmap overlay (only classified when the visualization toggle is active).
             if (depth == 0 && (uVRTVisualize != 0)) {
 //          if (depth == 0 && (uVRTVisualize != 0)) {
+                uint vrtRate = classifyPixelTracingRate(rayHitResult.hitSurfaceNormal, roughness, metallic, transmission, maxVec3(emission));
+//              uint vrtRate = classifyPixelTracingRate(rayHitResult.hitSurfaceNormal, roughness, metallic, transmission, maxVec3(emission));
+                bool isActiveTrace = isPixelActiveForVRT(uint(pixelCoordinates.x), uint(pixelCoordinates.y), vrtRate, uCacheFrameCounter);
+//              bool isActiveTrace = isPixelActiveForVRT(uint(pixelCoordinates.x), uint(pixelCoordinates.y), vrtRate, uCacheFrameCounter);
                 accumulatedColor = lerp(accumulatedColor, visualizeTracingRate(vrtRate, isActiveTrace) * 2.5, 0.75);
 //              accumulatedColor = lerp(accumulatedColor, visualizeTracingRate(vrtRate, isActiveTrace) * 2.5, 0.75);
             }
@@ -2412,20 +2404,20 @@
                         }
 //                      }
 
-                        // Radiance emitted by the point light's surface
-//                      // Radiance emitted by the point light's surface
-                        float3 directLight = uPointLights[selectedLightIndex].color * bsdfValue * cosSurfaceAngle / max(lightPdfSolidAngle, NEE_PDF_EPSILON);
-//                      float3 directLight = uPointLights[selectedLightIndex].color * bsdfValue * cosSurfaceAngle / max(lightPdfSolidAngle, NEE_PDF_EPSILON);
+                        // Radiance emitted by the point light's surface (MIS-weighted before firefly clamp to match ReSTIR DI)
+//                      // Radiance emitted by the point light's surface (MIS-weighted before firefly clamp to match ReSTIR DI)
+                        float3 directLight = uPointLights[selectedLightIndex].color * bsdfValue * cosSurfaceAngle * misWeightNee / max(lightPdfSolidAngle, NEE_PDF_EPSILON);
+//                      float3 directLight = uPointLights[selectedLightIndex].color * bsdfValue * cosSurfaceAngle * misWeightNee / max(lightPdfSolidAngle, NEE_PDF_EPSILON);
                         directLight *= estimateMediumTransmittance<ShadingRandom>(hitPoint, shadowRayDirection, actualDistanceToLight);
 //                      directLight *= estimateMediumTransmittance<ShadingRandom>(hitPoint, shadowRayDirection, actualDistanceToLight);
                         // Clamp direct light to prevent fireflies from extreme NEE contributions
 //                      // Clamp direct light to prevent fireflies from extreme NEE contributions
                         directLight = min(directLight, float3(NEE_DIRECT_LIGHT_CLAMP));
 //                      directLight = min(directLight, float3(NEE_DIRECT_LIGHT_CLAMP));
-                        accumulatedColor += attenuation * directLight * misWeightNee;
-//                      accumulatedColor += attenuation * directLight * misWeightNee;
-                        bounceDirectRadiance += directLight * misWeightNee;
-//                      bounceDirectRadiance += directLight * misWeightNee;
+                        accumulatedColor += attenuation * directLight;
+//                      accumulatedColor += attenuation * directLight;
+                        bounceDirectRadiance += directLight;
+//                      bounceDirectRadiance += directLight;
                     }
 //                  }
                 }
@@ -2500,12 +2492,16 @@
         accumulatedColor = min(accumulatedColor, float3(ACCUM_CLAMP));
 //      accumulatedColor = min(accumulatedColor, float3(ACCUM_CLAMP));
 
-        // Prevent NaN propagation in the accumulated frame buffer
-//      // Prevent NaN propagation in the accumulated frame buffer
-        if (isnan(accumulatedColor.r) || isnan(accumulatedColor.g) || isnan(accumulatedColor.b)) {
-//      if (isnan(accumulatedColor.r) || isnan(accumulatedColor.g) || isnan(accumulatedColor.b)) {
+        // Prevent NaN, Inf, or negative radiance propagation in the accumulated frame buffer
+//      // Prevent NaN, Inf, or negative radiance propagation in the accumulated frame buffer
+        if (any(isnan(accumulatedColor)) || any(isinf(accumulatedColor))) {
+//      if (any(isnan(accumulatedColor)) || any(isinf(accumulatedColor))) {
             accumulatedColor = float3(0.0);
 //          accumulatedColor = float3(0.0);
+        } else {
+//      } else {
+            accumulatedColor = max(accumulatedColor, float3(0.0));
+//          accumulatedColor = max(accumulatedColor, float3(0.0));
         }
 //      }
 

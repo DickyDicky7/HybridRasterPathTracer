@@ -47,8 +47,8 @@
 //              fragmentColor = float4(1.0, 0.0, 1.0, 1.0);
             }
 //          }
-            fragmentColor.rgb = pow(fragmentColor.rgb, float3(1.0 / DISPLAY_GAMMA));
-//          fragmentColor.rgb = pow(fragmentColor.rgb, float3(1.0 / DISPLAY_GAMMA));
+            fragmentColor.rgb = pow(max(fragmentColor.rgb, float3(0.0)), float3(1.0 / DISPLAY_GAMMA));
+//          fragmentColor.rgb = pow(max(fragmentColor.rgb, float3(0.0)), float3(1.0 / DISPLAY_GAMMA));
         } else {
 //      } else {
             fragmentColor = float4(val.rgb, 1.0);

@@ -112,9 +112,13 @@
 //  uniform float3 uPreviousPixelDeltaU;
     uniform float3 uPreviousPixelDeltaV;
 //  uniform float3 uPreviousPixelDeltaV;
+    uniform int uPreviousPointLightCount;
+//  uniform int uPreviousPointLightCount;
+    uniform PointLight uPreviousPointLights[10];
+//  uniform PointLight uPreviousPointLights[10];
 
-    static const float EPSILON_RAND = 0.999;
-//  static const float EPSILON_RAND = 0.999;
+    static const float EPSILON_RAND = 0.99999994;
+//  static const float EPSILON_RAND = 0.99999994;
     static const float EPSILON_OFFSET = 0.001;
 //  static const float EPSILON_OFFSET = 0.001;
     static const float GOLDEN_COS = -0.737368878;
@@ -631,10 +635,12 @@
 
             bool canonHasValidSample = (canonLightIdx >= 0) && (canonTargetPdf > 0.0) && (canonContributionWeight > 0.0);
 //          bool canonHasValidSample = (canonLightIdx >= 0) && (canonTargetPdf > 0.0) && (canonContributionWeight > 0.0);
-            float3 canonSampledLightPoint = canonHasValidSample
-//          float3 canonSampledLightPoint = canonHasValidSample
-                ? (uPointLights[canonLightIdx].position + canonLightNormal * uPointLights[canonLightIdx].radius)
-//              ? (uPointLights[canonLightIdx].position + canonLightNormal * uPointLights[canonLightIdx].radius)
+            bool canonExistsInPrevLights = canonHasValidSample && (canonLightIdx < uPreviousPointLightCount);
+//          bool canonExistsInPrevLights = canonHasValidSample && (canonLightIdx < uPreviousPointLightCount);
+            float3 prevCanonSampledLightPoint = canonExistsInPrevLights
+//          float3 prevCanonSampledLightPoint = canonExistsInPrevLights
+                ? (uPreviousPointLights[canonLightIdx].position + canonLightNormal * uPreviousPointLights[canonLightIdx].radius)
+//              ? (uPreviousPointLights[canonLightIdx].position + canonLightNormal * uPreviousPointLights[canonLightIdx].radius)
                 : float3(0.0);
 //              : float3(0.0);
             float maxRadius = lerp(6.0, 20.0, quantizedRoughness);
@@ -745,22 +751,26 @@
 //                              if (canonHasValidSample) {
                                     float pNeighborAtCanon = 0.0;
 //                                  float pNeighborAtCanon = 0.0;
-                                    float3 nRayVec = uPreviousRayBase + uPreviousPixelDeltaU * float(nx) + uPreviousPixelDeltaV * float(ny);
-//                                  float3 nRayVec = uPreviousRayBase + uPreviousPixelDeltaU * float(nx) + uPreviousPixelDeltaV * float(ny);
-                                    float3 nRayDir = nRayVec * rsqrt(max(dot(nRayVec, nRayVec), 1.0e-12));
-//                                  float3 nRayDir = nRayVec * rsqrt(max(dot(nRayVec, nRayVec), 1.0e-12));
-                                    float3 nHitPoint = uPreviousCameraPosition + nRayDir * nRes.surface_depth;
-//                                  float3 nHitPoint = uPreviousCameraPosition + nRayDir * nRes.surface_depth;
-                                    float3 nToCanonLight = canonSampledLightPoint - nHitPoint;
-//                                  float3 nToCanonLight = canonSampledLightPoint - nHitPoint;
-                                    if (dot(nToCanonLight, nGeoNormal) > -1.0e-5 && dot(nToCanonLight, nShadingNormal) > -1.0e-5) {
-//                                  if (dot(nToCanonLight, nGeoNormal) > -1.0e-5 && dot(nToCanonLight, nShadingNormal) > -1.0e-5) {
-                                        float3 nAlbedo = unpackAlbedoR11G11B10(nRes.packed_albedo);
-//                                      float3 nAlbedo = unpackAlbedoR11G11B10(nRes.packed_albedo);
-                                        ReSTIRSurface neighborSurface = buildReSTIRSurface(nHitPoint, nShadingNormal, nGeoNormal, -nRayDir, nAlbedo, nRoughness, nMetallic);
-//                                      ReSTIRSurface neighborSurface = buildReSTIRSurface(nHitPoint, nShadingNormal, nGeoNormal, -nRayDir, nAlbedo, nRoughness, nMetallic);
-                                        pNeighborAtCanon = evaluateReSTIRSurfaceTargetPdf(neighborSurface, canonLightIdx, canonLightNormal);
-//                                      pNeighborAtCanon = evaluateReSTIRSurfaceTargetPdf(neighborSurface, canonLightIdx, canonLightNormal);
+                                    if (canonExistsInPrevLights) {
+//                                  if (canonExistsInPrevLights) {
+                                        float3 nRayVec = uPreviousRayBase + uPreviousPixelDeltaU * float(nx) + uPreviousPixelDeltaV * float(ny);
+//                                      float3 nRayVec = uPreviousRayBase + uPreviousPixelDeltaU * float(nx) + uPreviousPixelDeltaV * float(ny);
+                                        float3 nRayDir = nRayVec * rsqrt(max(dot(nRayVec, nRayVec), 1.0e-12));
+//                                      float3 nRayDir = nRayVec * rsqrt(max(dot(nRayVec, nRayVec), 1.0e-12));
+                                        float3 nHitPoint = uPreviousCameraPosition + nRayDir * nRes.surface_depth;
+//                                      float3 nHitPoint = uPreviousCameraPosition + nRayDir * nRes.surface_depth;
+                                        float3 nToCanonLight = prevCanonSampledLightPoint - nHitPoint;
+//                                      float3 nToCanonLight = prevCanonSampledLightPoint - nHitPoint;
+                                        if (dot(nToCanonLight, nGeoNormal) > -1.0e-5 && dot(nToCanonLight, nShadingNormal) > -1.0e-5) {
+//                                      if (dot(nToCanonLight, nGeoNormal) > -1.0e-5 && dot(nToCanonLight, nShadingNormal) > -1.0e-5) {
+                                            float3 nAlbedo = unpackAlbedoR11G11B10(nRes.packed_albedo);
+//                                          float3 nAlbedo = unpackAlbedoR11G11B10(nRes.packed_albedo);
+                                            ReSTIRSurface neighborSurface = buildReSTIRSurface(nHitPoint, nShadingNormal, nGeoNormal, -nRayDir, nAlbedo, nRoughness, nMetallic);
+//                                          ReSTIRSurface neighborSurface = buildReSTIRSurface(nHitPoint, nShadingNormal, nGeoNormal, -nRayDir, nAlbedo, nRoughness, nMetallic);
+                                            pNeighborAtCanon = evaluateReSTIRSurfaceTargetPdfForLight(neighborSurface, uPreviousPointLights[canonLightIdx], canonLightNormal);
+//                                          pNeighborAtCanon = evaluateReSTIRSurfaceTargetPdfForLight(neighborSurface, uPreviousPointLights[canonLightIdx], canonLightNormal);
+                                        }
+//                                      }
                                     }
 //                                  }
                                     float denomCanon = canonConfidence * canonTargetPdf + (tapInvShare * ci) * pNeighborAtCanon;

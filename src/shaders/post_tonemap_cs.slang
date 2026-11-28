@@ -84,8 +84,8 @@
 //      color.rgb *= exposure;
         color.rgb = gtTonemap(color.rgb);
 //      color.rgb = gtTonemap(color.rgb);
-        color.rgb = pow(color.rgb, float3(1.0 / DISPLAY_GAMMA));
-//      color.rgb = pow(color.rgb, float3(1.0 / DISPLAY_GAMMA));
+        color.rgb = pow(max(color.rgb, float3(0.0)), float3(1.0 / DISPLAY_GAMMA));
+//      color.rgb = pow(max(color.rgb, float3(0.0)), float3(1.0 / DISPLAY_GAMMA));
 
         textureOutput.Store(coord, color);
 //      textureOutput.Store(coord, color);
