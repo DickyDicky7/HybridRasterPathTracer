@@ -48,8 +48,8 @@ class Camera:
 #       direction: rr.Vector3 = rr.vector.normalize(self.look_at - self.look_from)
         self.yaw = np.arctan2(direction[2], direction[0])
 #       self.yaw = np.arctan2(direction[2], direction[0])
-        self.pitch = np.arcsin(direction[1])
-#       self.pitch = np.arcsin(direction[1])
+        self.pitch = float(np.arcsin(np.clip(direction[1], -1.0, 1.0)))
+#       self.pitch = float(np.arcsin(np.clip(direction[1], -1.0, 1.0)))
 
         self.base_projection: rr.Matrix44 = rr.Matrix44.perspective_projection(
 #       self.base_projection: rr.Matrix44 = rr.Matrix44.perspective_projection(

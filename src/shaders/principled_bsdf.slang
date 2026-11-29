@@ -140,26 +140,14 @@
 //  public float3 evalPrincipledBSDFAndPDF(float3 incomingDirection, float3 outgoingDirection, float3 normal, float3 albedo, float roughness, float metallic, float transmission, out float outPdf) {
         outPdf = 0.0;
 //      outPdf = 0.0;
+        roughness = max(roughness, MIN_ROUGHNESS);
+//      roughness = max(roughness, MIN_ROUGHNESS);
         float3 surfaceNormal = normal;
 //      float3 surfaceNormal = normal;
         float3 viewDirection = -incomingDirection;
 //      float3 viewDirection = -incomingDirection;
         float3 lightDirection = outgoingDirection;
 //      float3 lightDirection = outgoingDirection;
-        float3 halfVectorUnnormalized = viewDirection + lightDirection;
-//      float3 halfVectorUnnormalized = viewDirection + lightDirection;
-        float3 halfVector;
-//      float3 halfVector;
-        if (dot(halfVectorUnnormalized, halfVectorUnnormalized) > EPSILON_MATH) {
-//      if (dot(halfVectorUnnormalized, halfVectorUnnormalized) > EPSILON_MATH) {
-            halfVector = normalize(halfVectorUnnormalized);
-//          halfVector = normalize(halfVectorUnnormalized);
-        } else {
-//      } else {
-            halfVector = surfaceNormal;
-//          halfVector = surfaceNormal;
-        }
-//      }
 
         float normalDotLight = max(dot(surfaceNormal, lightDirection), 0.0);
 //      float normalDotLight = max(dot(surfaceNormal, lightDirection), 0.0);
@@ -169,39 +157,53 @@
         if (normalDotLight <= 0.0 || normalDotView <= 0.0) return float3(0.0);
 //      if (normalDotLight <= 0.0 || normalDotView <= 0.0) return float3(0.0);
 
+        float3 halfVectorUnnormalized = viewDirection + lightDirection;
+//      float3 halfVectorUnnormalized = viewDirection + lightDirection;
+        float halfLenSq = dot(halfVectorUnnormalized, halfVectorUnnormalized);
+//      float halfLenSq = dot(halfVectorUnnormalized, halfVectorUnnormalized);
+        bool hasValidHalfVector = halfLenSq > 1.0e-12;
+//      bool hasValidHalfVector = halfLenSq > 1.0e-12;
+        float3 halfVector = hasValidHalfVector ? (halfVectorUnnormalized * rsqrt(halfLenSq)) : surfaceNormal;
+//      float3 halfVector = hasValidHalfVector ? (halfVectorUnnormalized * rsqrt(halfLenSq)) : surfaceNormal;
+
         float3 reflectanceAtNormalIncidence = lerp(float3(F0_DEFAULT), albedo, metallic);
 //      float3 reflectanceAtNormalIncidence = lerp(float3(F0_DEFAULT), albedo, metallic);
         // BSDF energy split uses Fresnel at the half-vector angle
 //      // BSDF energy split uses Fresnel at the half-vector angle
-        float halfDotView = max(dot(halfVector, viewDirection), 0.0);
-//      float halfDotView = max(dot(halfVector, viewDirection), 0.0);
+        float halfDotView = hasValidHalfVector ? max(dot(halfVector, viewDirection), 0.0) : 0.0;
+//      float halfDotView = hasValidHalfVector ? max(dot(halfVector, viewDirection), 0.0) : 0.0;
         float3 fresnelReflectance = schlickFresnel(halfDotView, reflectanceAtNormalIncidence);
 //      float3 fresnelReflectance = schlickFresnel(halfDotView, reflectanceAtNormalIncidence);
 
-        // Diffuse
-//      // Diffuse
+        // Diffuse (inlined Disney diffuse reuses halfDotView, normalDotLight, normalDotView and pow5(1 - N.V))
+//      // Diffuse (inlined Disney diffuse reuses halfDotView, normalDotLight, normalDotView and pow5(1 - N.V))
         float3 specularWeight = fresnelReflectance;
 //      float3 specularWeight = fresnelReflectance;
         float3 diffuseWeight = (float3(1.0) - specularWeight) * (1.0 - metallic);
 //      float3 diffuseWeight = (float3(1.0) - specularWeight) * (1.0 - metallic);
 
-        // --- Try uncommenting one of these ---
-//      // --- Try uncommenting one of these ---
+        float fresnelDiffuse90 = 0.5 + 2.0 * roughness * halfDotView * halfDotView;
+//      float fresnelDiffuse90 = 0.5 + 2.0 * roughness * halfDotView * halfDotView;
+        float oneMinusNormalDotLight = 1.0 - normalDotLight;
+//      float oneMinusNormalDotLight = 1.0 - normalDotLight;
+        float oneMinusNormalDotLightPow2 = oneMinusNormalDotLight * oneMinusNormalDotLight;
+//      float oneMinusNormalDotLightPow2 = oneMinusNormalDotLight * oneMinusNormalDotLight;
+        float oneMinusNormalDotLightPow5 = oneMinusNormalDotLightPow2 * oneMinusNormalDotLightPow2 * oneMinusNormalDotLight;
+//      float oneMinusNormalDotLightPow5 = oneMinusNormalDotLightPow2 * oneMinusNormalDotLightPow2 * oneMinusNormalDotLight;
+        float lightScatterFactor = 1.0 + (fresnelDiffuse90 - 1.0) * oneMinusNormalDotLightPow5;
+//      float lightScatterFactor = 1.0 + (fresnelDiffuse90 - 1.0) * oneMinusNormalDotLightPow5;
 
-        // 1. Original Lambert
-//      // 1. Original Lambert
-        // vec3 diffuseContribution = diffuseWeight * evalLambertDiffuse(albedo) * (1.0 - transmission);
-//      // vec3 diffuseContribution = diffuseWeight * evalLambertDiffuse(albedo) * (1.0 - transmission);
+        float oneMinusNormalDotView = 1.0 - normalDotView;
+//      float oneMinusNormalDotView = 1.0 - normalDotView;
+        float oneMinusNormalDotViewPow2 = oneMinusNormalDotView * oneMinusNormalDotView;
+//      float oneMinusNormalDotViewPow2 = oneMinusNormalDotView * oneMinusNormalDotView;
+        float oneMinusNormalDotViewPow5 = oneMinusNormalDotViewPow2 * oneMinusNormalDotViewPow2 * oneMinusNormalDotView;
+//      float oneMinusNormalDotViewPow5 = oneMinusNormalDotViewPow2 * oneMinusNormalDotViewPow2 * oneMinusNormalDotView;
+        float viewScatterFactor = 1.0 + (fresnelDiffuse90 - 1.0) * oneMinusNormalDotViewPow5;
+//      float viewScatterFactor = 1.0 + (fresnelDiffuse90 - 1.0) * oneMinusNormalDotViewPow5;
 
-        // 2. Disney Diffuse (Recommended)
-//      // 2. Disney Diffuse (Recommended)
-        float3 diffuseContribution = diffuseWeight * evalDisneyDiffuse(surfaceNormal, viewDirection, lightDirection, albedo, roughness) * (1.0 - transmission);
-//      float3 diffuseContribution = diffuseWeight * evalDisneyDiffuse(surfaceNormal, viewDirection, lightDirection, albedo, roughness) * (1.0 - transmission);
-
-        // 3. Oren-Nayar Diffuse
-//      // 3. Oren-Nayar Diffuse
-        // vec3 diffuseContribution = diffuseWeight * evalOrenNayarDiffuse(surfaceNormal, viewDirection, lightDirection, albedo, roughness) * (1.0 - transmission);
-//      // vec3 diffuseContribution = diffuseWeight * evalOrenNayarDiffuse(surfaceNormal, viewDirection, lightDirection, albedo, roughness) * (1.0 - transmission);
+        float3 diffuseContribution = diffuseWeight * (albedo * (1.0 / PI)) * lightScatterFactor * viewScatterFactor * (1.0 - transmission);
+//      float3 diffuseContribution = diffuseWeight * (albedo * (1.0 / PI)) * lightScatterFactor * viewScatterFactor * (1.0 - transmission);
 
         // Specular (GGX distribution D is shared between the BSDF value and the specular PDF)
 //      // Specular (GGX distribution D is shared between the BSDF value and the specular PDF)
@@ -209,15 +211,19 @@
 //      float ggxAlpha = roughness * roughness;
         float ggxAlphaSquared = ggxAlpha * ggxAlpha;
 //      float ggxAlphaSquared = ggxAlpha * ggxAlpha;
-        float normalDotHalf = max(dot(surfaceNormal, halfVector), 0.0);
-//      float normalDotHalf = max(dot(surfaceNormal, halfVector), 0.0);
-        float distributionDenominator = (normalDotHalf * normalDotHalf * (ggxAlphaSquared - 1.0) + 1.0);
-//      float distributionDenominator = (normalDotHalf * normalDotHalf * (ggxAlphaSquared - 1.0) + 1.0);
-        float normalDistribution = ggxAlphaSquared / (PI * distributionDenominator * distributionDenominator);
-//      float normalDistribution = ggxAlphaSquared / (PI * distributionDenominator * distributionDenominator);
+        float normalDotHalf = hasValidHalfVector ? max(dot(surfaceNormal, halfVector), 0.0) : 0.0;
+//      float normalDotHalf = hasValidHalfVector ? max(dot(surfaceNormal, halfVector), 0.0) : 0.0;
+        // Cancellation-free GGX denominator: (1 - ndh^2) + ndh^2 * alpha^2 stays >= alpha^2 near ndh == 1.0
+//      // Cancellation-free GGX denominator: (1 - ndh^2) + ndh^2 * alpha^2 stays >= alpha^2 near ndh == 1.0
+        float ndhSquared = normalDotHalf * normalDotHalf;
+//      float ndhSquared = normalDotHalf * normalDotHalf;
+        float distributionDenominator = max(1.0 - ndhSquared, 0.0) + ndhSquared * ggxAlphaSquared;
+//      float distributionDenominator = max(1.0 - ndhSquared, 0.0) + ndhSquared * ggxAlphaSquared;
+        float normalDistribution = hasValidHalfVector ? (ggxAlphaSquared / (PI * distributionDenominator * distributionDenominator)) : 0.0;
+//      float normalDistribution = hasValidHalfVector ? (ggxAlphaSquared / (PI * distributionDenominator * distributionDenominator)) : 0.0;
 
-        float smithGeometryK = (roughness * roughness) / 2.0;
-//      float smithGeometryK = (roughness * roughness) / 2.0;
+        float smithGeometryK = ggxAlpha * 0.5;
+//      float smithGeometryK = ggxAlpha * 0.5;
         // Optimize G term calculation by factoring out normalDotView and normalDotLight
 //      // Optimize G term calculation by factoring out normalDotView and normalDotLight
         float geometryViewTerm = normalDotView * (1.0 - smithGeometryK) + smithGeometryK;
@@ -228,16 +234,16 @@
         float3 specularContribution = (normalDistribution * fresnelReflectance) / (4.0 * geometryViewTerm * geometryLightTerm + EPSILON_MATH);
 //      float3 specularContribution = (normalDistribution * fresnelReflectance) / (4.0 * geometryViewTerm * geometryLightTerm + EPSILON_MATH);
 
-        // PDF: the lobe-selection probability uses Fresnel at the view angle (matching the sampler)
-//      // PDF: the lobe-selection probability uses Fresnel at the view angle (matching the sampler)
-        float diffusePdf = normalDotLight / PI;
-//      float diffusePdf = normalDotLight / PI;
+        // PDF: the lobe-selection probability uses Fresnel at the view angle (reusing oneMinusNormalDotViewPow5)
+//      // PDF: the lobe-selection probability uses Fresnel at the view angle (reusing oneMinusNormalDotViewPow5)
+        float diffusePdf = normalDotLight * (1.0 / PI);
+//      float diffusePdf = normalDotLight * (1.0 / PI);
         float specularPdf = (normalDistribution * normalDotHalf) / (4.0 * halfDotView + EPSILON_DOT);
 //      float specularPdf = (normalDistribution * normalDotHalf) / (4.0 * halfDotView + EPSILON_DOT);
-        float3 lobeSelectionFresnel = schlickFresnel(normalDotView, reflectanceAtNormalIncidence);
-//      float3 lobeSelectionFresnel = schlickFresnel(normalDotView, reflectanceAtNormalIncidence);
-        float averageFresnel = (lobeSelectionFresnel.r + lobeSelectionFresnel.g + lobeSelectionFresnel.b) / 3.0;
-//      float averageFresnel = (lobeSelectionFresnel.r + lobeSelectionFresnel.g + lobeSelectionFresnel.b) / 3.0;
+        float3 lobeSelectionFresnel = reflectanceAtNormalIncidence + (1.0 - reflectanceAtNormalIncidence) * oneMinusNormalDotViewPow5;
+//      float3 lobeSelectionFresnel = reflectanceAtNormalIncidence + (1.0 - reflectanceAtNormalIncidence) * oneMinusNormalDotViewPow5;
+        float averageFresnel = (lobeSelectionFresnel.r + lobeSelectionFresnel.g + lobeSelectionFresnel.b) * (1.0 / 3.0);
+//      float averageFresnel = (lobeSelectionFresnel.r + lobeSelectionFresnel.g + lobeSelectionFresnel.b) * (1.0 / 3.0);
         float specularSelectionProbability = max(lerp(averageFresnel, 1.0, metallic), 0.15);
 //      float specularSelectionProbability = max(lerp(averageFresnel, 1.0, metallic), 0.15);
         outPdf = lerp(diffusePdf * (1.0 - transmission), specularPdf, specularSelectionProbability);

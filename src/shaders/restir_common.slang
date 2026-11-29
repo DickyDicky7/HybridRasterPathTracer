@@ -162,10 +162,10 @@
 //      int ix = int(round(clamp(oct.x, -1.0, 1.0) * 32767.0));
         int iy = int(round(clamp(oct.y, -1.0, 1.0) * 32767.0));
 //      int iy = int(round(clamp(oct.y, -1.0, 1.0) * 32767.0));
-        uint ux = uint((ix < 0) ? (ix + 65536) : ix) & 0xFFFFu;
-//      uint ux = uint((ix < 0) ? (ix + 65536) : ix) & 0xFFFFu;
-        uint uy = uint((iy < 0) ? (iy + 65536) : iy) & 0xFFFFu;
-//      uint uy = uint((iy < 0) ? (iy + 65536) : iy) & 0xFFFFu;
+        uint ux = uint(ix) & 0xFFFFu;
+//      uint ux = uint(ix) & 0xFFFFu;
+        uint uy = uint(iy) & 0xFFFFu;
+//      uint uy = uint(iy) & 0xFFFFu;
         return ux | (uy << 16u);
 //      return ux | (uy << 16u);
     }
@@ -173,14 +173,10 @@
 
     public float3 unpackOctSnorm16x2(uint packed) {
 //  public float3 unpackOctSnorm16x2(uint packed) {
-        uint ux = packed & 0xFFFFu;
-//      uint ux = packed & 0xFFFFu;
-        uint uy = (packed >> 16u) & 0xFFFFu;
-//      uint uy = (packed >> 16u) & 0xFFFFu;
-        int sx = (ux >= 32768u) ? (int(ux) - 65536) : int(ux);
-//      int sx = (ux >= 32768u) ? (int(ux) - 65536) : int(ux);
-        int sy = (uy >= 32768u) ? (int(uy) - 65536) : int(uy);
-//      int sy = (uy >= 32768u) ? (int(uy) - 65536) : int(uy);
+        int sx = int(packed << 16u) >> 16;
+//      int sx = int(packed << 16u) >> 16;
+        int sy = int(packed) >> 16;
+//      int sy = int(packed) >> 16;
         float2 oct = clamp(float2(float(sx), float(sy)) * (1.0 / 32767.0), float2(-1.0), float2(1.0));
 //      float2 oct = clamp(float2(float(sx), float(sy)) * (1.0 / 32767.0), float2(-1.0), float2(1.0));
         float3 dir = float3(oct.x, oct.y, 1.0 - abs(oct.x) - abs(oct.y));
@@ -406,11 +402,13 @@
 //      float3 halfVectorUnnormalized = surf.viewDirection + lightDirection;
         float halfLenSq = dot(halfVectorUnnormalized, halfVectorUnnormalized);
 //      float halfLenSq = dot(halfVectorUnnormalized, halfVectorUnnormalized);
-        float3 halfVector = (halfLenSq > EPSILON_MATH) ? (halfVectorUnnormalized * rsqrt(halfLenSq)) : surf.shadingNormal;
-//      float3 halfVector = (halfLenSq > EPSILON_MATH) ? (halfVectorUnnormalized * rsqrt(halfLenSq)) : surf.shadingNormal;
+        bool hasValidHalfVector = halfLenSq > 1.0e-12;
+//      bool hasValidHalfVector = halfLenSq > 1.0e-12;
+        float3 halfVector = hasValidHalfVector ? (halfVectorUnnormalized * rsqrt(halfLenSq)) : surf.shadingNormal;
+//      float3 halfVector = hasValidHalfVector ? (halfVectorUnnormalized * rsqrt(halfLenSq)) : surf.shadingNormal;
 
-        float halfDotView = max(dot(halfVector, surf.viewDirection), 0.0);
-//      float halfDotView = max(dot(halfVector, surf.viewDirection), 0.0);
+        float halfDotView = hasValidHalfVector ? max(dot(halfVector, surf.viewDirection), 0.0) : 0.0;
+//      float halfDotView = hasValidHalfVector ? max(dot(halfVector, surf.viewDirection), 0.0) : 0.0;
         float3 fresnelReflectance = schlickFresnel(halfDotView, surf.f0);
 //      float3 fresnelReflectance = schlickFresnel(halfDotView, surf.f0);
         float3 diffuseWeight = (float3(1.0) - fresnelReflectance) * (1.0 - surf.metallic);
@@ -431,12 +429,14 @@
         float3 diffuseContribution = diffuseWeight * surf.albedoOverPi * lightScatterFactor * viewScatterFactor;
 //      float3 diffuseContribution = diffuseWeight * surf.albedoOverPi * lightScatterFactor * viewScatterFactor;
 
-        float normalDotHalf = max(dot(surf.shadingNormal, halfVector), 0.0);
-//      float normalDotHalf = max(dot(surf.shadingNormal, halfVector), 0.0);
-        float distributionDenominator = normalDotHalf * normalDotHalf * (surf.ggxAlphaSquared - 1.0) + 1.0;
-//      float distributionDenominator = normalDotHalf * normalDotHalf * (surf.ggxAlphaSquared - 1.0) + 1.0;
-        float normalDistribution = surf.ggxAlphaSquared / (PI * distributionDenominator * distributionDenominator);
-//      float normalDistribution = surf.ggxAlphaSquared / (PI * distributionDenominator * distributionDenominator);
+        float normalDotHalf = hasValidHalfVector ? max(dot(surf.shadingNormal, halfVector), 0.0) : 0.0;
+//      float normalDotHalf = hasValidHalfVector ? max(dot(surf.shadingNormal, halfVector), 0.0) : 0.0;
+        float ndhSquared = normalDotHalf * normalDotHalf;
+//      float ndhSquared = normalDotHalf * normalDotHalf;
+        float distributionDenominator = max(1.0 - ndhSquared, 0.0) + ndhSquared * surf.ggxAlphaSquared;
+//      float distributionDenominator = max(1.0 - ndhSquared, 0.0) + ndhSquared * surf.ggxAlphaSquared;
+        float normalDistribution = hasValidHalfVector ? (surf.ggxAlphaSquared / (PI * distributionDenominator * distributionDenominator)) : 0.0;
+//      float normalDistribution = hasValidHalfVector ? (surf.ggxAlphaSquared / (PI * distributionDenominator * distributionDenominator)) : 0.0;
         float geometryLightTerm = cosSurfaceAngle * (1.0 - surf.smithGeometryK) + surf.smithGeometryK;
 //      float geometryLightTerm = cosSurfaceAngle * (1.0 - surf.smithGeometryK) + surf.smithGeometryK;
         float3 specularContribution = (normalDistribution * fresnelReflectance) / (4.0 * surf.geometryViewTerm * geometryLightTerm + EPSILON_MATH);
@@ -451,10 +451,26 @@
 
         float3 bsdfValue = diffuseContribution + specularContribution;
 //      float3 bsdfValue = diffuseContribution + specularContribution;
-        float sumOfSquaredPdfs = lightPdfSolidAngle * lightPdfSolidAngle + brdfPdfSolidAngle * brdfPdfSolidAngle;
-//      float sumOfSquaredPdfs = lightPdfSolidAngle * lightPdfSolidAngle + brdfPdfSolidAngle * brdfPdfSolidAngle;
-        float misWeightNee = (sumOfSquaredPdfs > 0.0) ? ((lightPdfSolidAngle * lightPdfSolidAngle) / sumOfSquaredPdfs) : 0.0;
-//      float misWeightNee = (sumOfSquaredPdfs > 0.0) ? ((lightPdfSolidAngle * lightPdfSolidAngle) / sumOfSquaredPdfs) : 0.0;
+        // Scale by 1/maxPdf before squaring so extreme PDFs never overflow fp32 into Inf/Inf = NaN.
+//      // Scale by 1/maxPdf before squaring so extreme PDFs never overflow fp32 into Inf/Inf = NaN.
+        float maxPdf = max(lightPdfSolidAngle, brdfPdfSolidAngle);
+//      float maxPdf = max(lightPdfSolidAngle, brdfPdfSolidAngle);
+        float misWeightNee = 0.0;
+//      float misWeightNee = 0.0;
+        if (maxPdf > 0.0) {
+//      if (maxPdf > 0.0) {
+            float invMaxPdf = 1.0 / maxPdf;
+//          float invMaxPdf = 1.0 / maxPdf;
+            float scaledLightPdf = lightPdfSolidAngle * invMaxPdf;
+//          float scaledLightPdf = lightPdfSolidAngle * invMaxPdf;
+            float scaledBrdfPdf = brdfPdfSolidAngle * invMaxPdf;
+//          float scaledBrdfPdf = brdfPdfSolidAngle * invMaxPdf;
+            float scaledLightPdfSq = scaledLightPdf * scaledLightPdf;
+//          float scaledLightPdfSq = scaledLightPdf * scaledLightPdf;
+            misWeightNee = scaledLightPdfSq / (scaledLightPdfSq + scaledBrdfPdf * scaledBrdfPdf);
+//          misWeightNee = scaledLightPdfSq / (scaledLightPdfSq + scaledBrdfPdf * scaledBrdfPdf);
+        }
+//      }
         float areaToSolidAngleJacobian = pdfLightArea / max(lightPdfSolidAngle, RESTIR_NEE_PDF_EPSILON);
 //      float areaToSolidAngleJacobian = pdfLightArea / max(lightPdfSolidAngle, RESTIR_NEE_PDF_EPSILON);
         return light.color * bsdfValue * cosSurfaceAngle * areaToSolidAngleJacobian * misWeightNee;

@@ -240,8 +240,8 @@ class OfficeScene(BaseScene):
 #           metallic_path=tex_dir / "CeilingTile_Basis_CeilingTiles_Metallic.png",
         )
 #       )
-        idx_emissive_ceil_light: float = renderer.load_texture(tex_dir / "CeilingTile_Basis_CeilingTiles_Emissive.png", is_srgb=False)
-#       idx_emissive_ceil_light: float = renderer.load_texture(tex_dir / "CeilingTile_Basis_CeilingTiles_Emissive.png", is_srgb=False)
+        idx_emissive_ceil_light: float = renderer.load_texture(tex_dir / "CeilingTile_Basis_CeilingTiles_Emissive.png", is_srgb=True)
+#       idx_emissive_ceil_light: float = renderer.load_texture(tex_dir / "CeilingTile_Basis_CeilingTiles_Emissive.png", is_srgb=True)
         mat_ceil_light: Material = {
 #       mat_ceil_light: Material = {
             "albedo": (1.0, 1.0, 1.0),

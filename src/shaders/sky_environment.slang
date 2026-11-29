@@ -175,8 +175,14 @@
 //          // Equirectangular mapping
             float3 environmentColor = uHdriTexture.SampleLevel(equirectUvFromDirection(rayDirection), 0.0).rgb;
 //          float3 environmentColor = uHdriTexture.SampleLevel(equirectUvFromDirection(rayDirection), 0.0).rgb;
-            return min(environmentColor, float3(HDRI_CLAMP));
-//          return min(environmentColor, float3(HDRI_CLAMP));
+            if (any(isnan(environmentColor)) || any(isinf(environmentColor))) {
+//          if (any(isnan(environmentColor)) || any(isinf(environmentColor))) {
+                return float3(0.0);
+//              return float3(0.0);
+            }
+//          }
+            return clamp(environmentColor, float3(0.0), float3(HDRI_CLAMP));
+//          return clamp(environmentColor, float3(0.0), float3(HDRI_CLAMP));
         }
 //      }
         if (uSkyCloudsEnabled != 0) {

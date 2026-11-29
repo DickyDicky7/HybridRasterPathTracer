@@ -62,28 +62,44 @@
 //  static const uint RECORDS_PER_CHUNK = 16u;
     static const uint CHUNK_COUNT = BATCH_SIZE / RECORDS_PER_CHUNK;
 //  static const uint CHUNK_COUNT = BATCH_SIZE / RECORDS_PER_CHUNK;
-    // Float4 segments of the network: threads 0..255 own the four hidden weight matrices (64 segments each), threads
-//  // Float4 segments of the network: threads 0..255 own the four hidden weight matrices (64 segments each), threads
-    // 256..284 the hidden biases (16), the output weights (12) and the output biases (1).
-//  // 256..284 the hidden biases (16), the output weights (12) and the output biases (1).
+    // Float4 segments of the network: threads 0..255 (warps 0..7) own the four hidden weight matrices (64 segments each),
+//  // Float4 segments of the network: threads 0..255 (warps 0..7) own the four hidden weight matrices (64 segments each),
+    // threads 256..271 (warp 8) own the hidden biases (16), threads 288..299 (warp 9) own the output weights (12),
+//  // threads 256..271 (warp 8) own the hidden biases (16), threads 288..299 (warp 9) own the output weights (12),
+    // and thread 320 (warp 10) owns the output biases (1) so every reduction warp is uniform with zero divergence.
+//  // and thread 320 (warp 10) owns the output biases (1) so every reduction warp is uniform with zero divergence.
     static const uint MAIN_SEGMENT_COUNT = 256u;
 //  static const uint MAIN_SEGMENT_COUNT = 256u;
-    static const uint EXTRA_SEGMENT_COUNT = 29u;
-//  static const uint EXTRA_SEGMENT_COUNT = 29u;
+    static const uint HIDDEN_BIAS_THREAD_BASE = 256u;
+//  static const uint HIDDEN_BIAS_THREAD_BASE = 256u;
+    static const uint HIDDEN_BIAS_SEGMENT_COUNT = 16u;
+//  static const uint HIDDEN_BIAS_SEGMENT_COUNT = 16u;
+    static const uint OUTPUT_WEIGHT_THREAD_BASE = 288u;
+//  static const uint OUTPUT_WEIGHT_THREAD_BASE = 288u;
+    static const uint OUTPUT_WEIGHT_SEGMENT_COUNT = 12u;
+//  static const uint OUTPUT_WEIGHT_SEGMENT_COUNT = 12u;
+    static const uint OUTPUT_BIAS_THREAD = 320u;
+//  static const uint OUTPUT_BIAS_THREAD = 320u;
 
     // Staged chunk of records. Activations as float4 quads: [layer input (0 = features, 1..4 = hidden 1..4)][record][quad].
 //  // Staged chunk of records. Activations as float4 quads: [layer input (0 = features, 1..4 = hidden 1..4)][record][quad].
     groupshared float4 batch_activations[5u * RECORDS_PER_CHUNK * 4u];
 //  groupshared float4 batch_activations[5u * RECORDS_PER_CHUNK * 4u];
-    // Back-propagated gradients as scalars: hidden layer l at [l * 256 + record * 16 + unit], output at [1024 + record * 4 + channel].
-//  // Back-propagated gradients as scalars: hidden layer l at [l * 256 + record * 16 + unit], output at [1024 + record * 4 + channel].
-    groupshared float batch_gradients[4u * RECORDS_PER_CHUNK * 16u + RECORDS_PER_CHUNK * 4u];
-//  groupshared float batch_gradients[4u * RECORDS_PER_CHUNK * 16u + RECORDS_PER_CHUNK * 4u];
+    // Back-propagated gradients as float4 quads: hidden layer l at [(l * RECORDS_PER_CHUNK + record) * 4 + quad], output at [OUTPUT_GRADIENT_OFFSET + record].
+//  // Back-propagated gradients as float4 quads: hidden layer l at [(l * RECORDS_PER_CHUNK + record) * 4 + quad], output at [OUTPUT_GRADIENT_OFFSET + record].
+    groupshared float4 batch_gradients[4u * RECORDS_PER_CHUNK * 4u + RECORDS_PER_CHUNK];
+//  groupshared float4 batch_gradients[4u * RECORDS_PER_CHUNK * 4u + RECORDS_PER_CHUNK];
     groupshared uint shared_max_records;
 //  groupshared uint shared_max_records;
+    groupshared uint shared_effective_steps;
+//  groupshared uint shared_effective_steps;
+    groupshared uint shared_record_offset;
+//  groupshared uint shared_record_offset;
+    groupshared uint shared_record_stride;
+//  groupshared uint shared_record_stride;
 
-    static const uint OUTPUT_GRADIENT_OFFSET = 4u * RECORDS_PER_CHUNK * 16u;
-//  static const uint OUTPUT_GRADIENT_OFFSET = 4u * RECORDS_PER_CHUNK * 16u;
+    static const uint OUTPUT_GRADIENT_OFFSET = 4u * RECORDS_PER_CHUNK * 4u;
+//  static const uint OUTPUT_GRADIENT_OFFSET = 4u * RECORDS_PER_CHUNK * 4u;
 
     // Value of another lane of this subgroup. Slang's WaveReadLaneAt hands WGSL's subgroupShuffle a signed lane index,
 //  // Value of another lane of this subgroup. Slang's WaveReadLaneAt hands WGSL's subgroupShuffle a signed lane index,
@@ -150,6 +166,10 @@
 
     // This lane's four units of a hidden layer's forward pass with ReLU (nrcForwardHiddenLayer, one quad of it).
 //  // This lane's four units of a hidden layer's forward pass with ReLU (nrcForwardHiddenLayer, one quad of it).
+    // Rotates the four float4 weight-column reads by `quad` so the 4 lanes of a quad hit distinct shared-memory banks
+//  // Rotates the four float4 weight-column reads by `quad` so the 4 lanes of a quad hit distinct shared-memory banks
+    // instead of serializing on a 4-way bank conflict, while keeping layerInput 100% in registers.
+//  // instead of serializing on a 4-way bank conflict, while keeping layerInput 100% in registers.
     [ForceInline]
 //  [ForceInline]
     float4 forwardHiddenQuad(uint layer, uint quad, float layerInput[16]) {
@@ -158,14 +178,50 @@
 //      uint layerFloat4Offset = layer * NRC_HIDDEN_LAYER_FLOAT4_STRIDE;
         float4 bias = nrcLoadSharedWeights(layerFloat4Offset + NRC_HIDDEN_BIAS_FLOAT4_OFFSET + quad);
 //      float4 bias = nrcLoadSharedWeights(layerFloat4Offset + NRC_HIDDEN_BIAS_FLOAT4_OFFSET + quad);
+        float4 in0 = float4(layerInput[0], layerInput[1], layerInput[2], layerInput[3]);
+//      float4 in0 = float4(layerInput[0], layerInput[1], layerInput[2], layerInput[3]);
+        float4 in1 = float4(layerInput[4], layerInput[5], layerInput[6], layerInput[7]);
+//      float4 in1 = float4(layerInput[4], layerInput[5], layerInput[6], layerInput[7]);
+        float4 in2 = float4(layerInput[8], layerInput[9], layerInput[10], layerInput[11]);
+//      float4 in2 = float4(layerInput[8], layerInput[9], layerInput[10], layerInput[11]);
+        float4 in3 = float4(layerInput[12], layerInput[13], layerInput[14], layerInput[15]);
+//      float4 in3 = float4(layerInput[12], layerInput[13], layerInput[14], layerInput[15]);
+        float4 rotIn0 = (quad == 0u) ? in0 : ((quad == 1u) ? in1 : ((quad == 2u) ? in2 : in3));
+//      float4 rotIn0 = (quad == 0u) ? in0 : ((quad == 1u) ? in1 : ((quad == 2u) ? in2 : in3));
+        float4 rotIn1 = (quad == 0u) ? in1 : ((quad == 1u) ? in2 : ((quad == 2u) ? in3 : in0));
+//      float4 rotIn1 = (quad == 0u) ? in1 : ((quad == 1u) ? in2 : ((quad == 2u) ? in3 : in0));
+        float4 rotIn2 = (quad == 0u) ? in2 : ((quad == 1u) ? in3 : ((quad == 2u) ? in0 : in1));
+//      float4 rotIn2 = (quad == 0u) ? in2 : ((quad == 1u) ? in3 : ((quad == 2u) ? in0 : in1));
+        float4 rotIn3 = (quad == 0u) ? in3 : ((quad == 1u) ? in0 : ((quad == 2u) ? in1 : in2));
+//      float4 rotIn3 = (quad == 0u) ? in3 : ((quad == 1u) ? in0 : ((quad == 2u) ? in1 : in2));
+        uint col0 = quad;
+//      uint col0 = quad;
+        uint col1 = (quad + 1u) & 3u;
+//      uint col1 = (quad + 1u) & 3u;
+        uint col2 = (quad + 2u) & 3u;
+//      uint col2 = (quad + 2u) & 3u;
+        uint col3 = (quad + 3u) & 3u;
+//      uint col3 = (quad + 3u) & 3u;
         float4 layerOutput;
 //      float4 layerOutput;
         [ForceUnroll]
 //      [ForceUnroll]
         for (uint lane = 0u; lane < 4u; lane++) {
 //      for (uint lane = 0u; lane < 4u; lane++) {
-            layerOutput[lane] = max(0.0, nrcDenseRow(layerFloat4Offset + (quad * 4u + lane) * 4u, bias[lane], layerInput));
-//          layerOutput[lane] = max(0.0, nrcDenseRow(layerFloat4Offset + (quad * 4u + lane) * 4u, bias[lane], layerInput));
+            uint rowBase = layerFloat4Offset + (quad * 4u + lane) * 4u;
+//          uint rowBase = layerFloat4Offset + (quad * 4u + lane) * 4u;
+            float sum = bias[lane];
+//          float sum = bias[lane];
+            sum += dot(rotIn0, nrcLoadSharedWeights(rowBase + col0));
+//          sum += dot(rotIn0, nrcLoadSharedWeights(rowBase + col0));
+            sum += dot(rotIn1, nrcLoadSharedWeights(rowBase + col1));
+//          sum += dot(rotIn1, nrcLoadSharedWeights(rowBase + col1));
+            sum += dot(rotIn2, nrcLoadSharedWeights(rowBase + col2));
+//          sum += dot(rotIn2, nrcLoadSharedWeights(rowBase + col2));
+            sum += dot(rotIn3, nrcLoadSharedWeights(rowBase + col3));
+//          sum += dot(rotIn3, nrcLoadSharedWeights(rowBase + col3));
+            layerOutput[lane] = max(0.0, sum);
+//          layerOutput[lane] = max(0.0, sum);
         }
 //      }
         return layerOutput;
@@ -202,27 +258,13 @@
 //  [ForceInline]
     void stageHiddenGradientQuad(uint layer, uint record, uint quad, float4 gradientQuad) {
 //  void stageHiddenGradientQuad(uint layer, uint record, uint quad, float4 gradientQuad) {
-        uint gradientOffset = (layer * RECORDS_PER_CHUNK + record) * 16u + quad * 4u;
-//      uint gradientOffset = (layer * RECORDS_PER_CHUNK + record) * 16u + quad * 4u;
-        batch_gradients[gradientOffset + 0u] = gradientQuad.x;
-//      batch_gradients[gradientOffset + 0u] = gradientQuad.x;
-        batch_gradients[gradientOffset + 1u] = gradientQuad.y;
-//      batch_gradients[gradientOffset + 1u] = gradientQuad.y;
-        batch_gradients[gradientOffset + 2u] = gradientQuad.z;
-//      batch_gradients[gradientOffset + 2u] = gradientQuad.z;
-        batch_gradients[gradientOffset + 3u] = gradientQuad.w;
-//      batch_gradients[gradientOffset + 3u] = gradientQuad.w;
+        batch_gradients[(layer * RECORDS_PER_CHUNK + record) * 4u + quad] = gradientQuad;
+//      batch_gradients[(layer * RECORDS_PER_CHUNK + record) * 4u + quad] = gradientQuad;
     }
 //  }
 
-    // Float4 segment of the network a thread owns in the gradient reduction and the Adam step. Threads 0..255 each
-//  // Float4 segment of the network a thread owns in the gradient reduction and the Adam step. Threads 0..255 each
-    // own one segment of the four hidden weight matrices (warps 0-1 layer 1, 2-3 layer 2, ...), so the reduction
-//  // own one segment of the four hidden weight matrices (warps 0-1 layer 1, 2-3 layer 2, ...), so the reduction
-    // branch is uniform across every warp; extra segment e (thread 256 + e) is a hidden bias (0..15), an output
-//  // branch is uniform across every warp; extra segment e (thread 256 + e) is a hidden bias (0..15), an output
-    // weight (16..27) or the output biases (28).
-//  // weight (16..27) or the output biases (28).
+    // Float4 segment of the network a thread owns in the gradient reduction and the Adam step.
+//  // Float4 segment of the network a thread owns in the gradient reduction and the Adam step.
     uint mainSegment(uint threadIndex) {
 //  uint mainSegment(uint threadIndex) {
         return (threadIndex / 64u) * NRC_HIDDEN_LAYER_FLOAT4_STRIDE + threadIndex % 64u;
@@ -230,16 +272,10 @@
     }
 //  }
 
-    uint extraSegment(uint extraIndex) {
-//  uint extraSegment(uint extraIndex) {
-        if (extraIndex < 16u) {
-//      if (extraIndex < 16u) {
-            return (extraIndex / 4u) * NRC_HIDDEN_LAYER_FLOAT4_STRIDE + NRC_HIDDEN_BIAS_FLOAT4_OFFSET + extraIndex % 4u;
-//          return (extraIndex / 4u) * NRC_HIDDEN_LAYER_FLOAT4_STRIDE + NRC_HIDDEN_BIAS_FLOAT4_OFFSET + extraIndex % 4u;
-        }
-//      }
-        return NRC_OUTPUT_WEIGHTS_FLOAT4_OFFSET + (extraIndex - 16u);
-//      return NRC_OUTPUT_WEIGHTS_FLOAT4_OFFSET + (extraIndex - 16u);
+    uint hiddenBiasSegment(uint biasIndex) {
+//  uint hiddenBiasSegment(uint biasIndex) {
+        return (biasIndex / 4u) * NRC_HIDDEN_LAYER_FLOAT4_STRIDE + NRC_HIDDEN_BIAS_FLOAT4_OFFSET + biasIndex % 4u;
+//      return (biasIndex / 4u) * NRC_HIDDEN_LAYER_FLOAT4_STRIDE + NRC_HIDDEN_BIAS_FLOAT4_OFFSET + biasIndex % 4u;
     }
 //  }
 
@@ -251,6 +287,10 @@
 //      uint layer = threadIndex / 64u;
         uint row = (threadIndex % 64u) / 4u;
 //      uint row = (threadIndex % 64u) / 4u;
+        uint rowQuad = row >> 2u;
+//      uint rowQuad = row >> 2u;
+        uint rowLane = row & 3u;
+//      uint rowLane = row & 3u;
         uint quad = threadIndex % 4u;
 //      uint quad = threadIndex % 4u;
         float4 partialGradient = float4(0.0);
@@ -259,8 +299,10 @@
 //      [ForceUnroll]
         for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
 //      for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
-            float rowGradient = batch_gradients[(layer * RECORDS_PER_CHUNK + record) * 16u + row];
-//          float rowGradient = batch_gradients[(layer * RECORDS_PER_CHUNK + record) * 16u + row];
+            float4 gradQuad = batch_gradients[(layer * RECORDS_PER_CHUNK + record) * 4u + rowQuad];
+//          float4 gradQuad = batch_gradients[(layer * RECORDS_PER_CHUNK + record) * 4u + rowQuad];
+            float rowGradient = (rowLane == 0u) ? gradQuad.x : ((rowLane == 1u) ? gradQuad.y : ((rowLane == 2u) ? gradQuad.z : gradQuad.w));
+//          float rowGradient = (rowLane == 0u) ? gradQuad.x : ((rowLane == 1u) ? gradQuad.y : ((rowLane == 2u) ? gradQuad.z : gradQuad.w));
             partialGradient += rowGradient * batch_activations[(layer * RECORDS_PER_CHUNK + record) * 4u + quad];
 //          partialGradient += rowGradient * batch_activations[(layer * RECORDS_PER_CHUNK + record) * 4u + quad];
         }
@@ -270,56 +312,20 @@
     }
 //  }
 
-    // Gradient of a bias or output-layer segment summed over the staged chunk, ascending record order.
-//  // Gradient of a bias or output-layer segment summed over the staged chunk, ascending record order.
-    float4 reduceExtraSegment(uint extraIndex) {
-//  float4 reduceExtraSegment(uint extraIndex) {
+    float4 reduceHiddenBiasSegment(uint biasIndex) {
+//  float4 reduceHiddenBiasSegment(uint biasIndex) {
+        uint layer = biasIndex / 4u;
+//      uint layer = biasIndex / 4u;
+        uint quad = biasIndex % 4u;
+//      uint quad = biasIndex % 4u;
         float4 partialGradient = float4(0.0);
 //      float4 partialGradient = float4(0.0);
-        if (extraIndex < 16u) {
-//      if (extraIndex < 16u) {
-            uint layer = extraIndex / 4u;
-//          uint layer = extraIndex / 4u;
-            uint quad = extraIndex % 4u;
-//          uint quad = extraIndex % 4u;
-            [ForceUnroll]
-//          [ForceUnroll]
-            for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
-//          for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
-                uint gradientOffset = (layer * RECORDS_PER_CHUNK + record) * 16u + quad * 4u;
-//              uint gradientOffset = (layer * RECORDS_PER_CHUNK + record) * 16u + quad * 4u;
-                partialGradient += float4(batch_gradients[gradientOffset + 0u], batch_gradients[gradientOffset + 1u], batch_gradients[gradientOffset + 2u], batch_gradients[gradientOffset + 3u]);
-//              partialGradient += float4(batch_gradients[gradientOffset + 0u], batch_gradients[gradientOffset + 1u], batch_gradients[gradientOffset + 2u], batch_gradients[gradientOffset + 3u]);
-            }
-//          }
-        } else if (extraIndex < 28u) {
-//      } else if (extraIndex < 28u) {
-            uint row = (extraIndex - 16u) / 4u;
-//          uint row = (extraIndex - 16u) / 4u;
-            uint quad = extraIndex % 4u;
-//          uint quad = extraIndex % 4u;
-            [ForceUnroll]
-//          [ForceUnroll]
-            for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
-//          for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
-                float rowGradient = batch_gradients[OUTPUT_GRADIENT_OFFSET + record * 4u + row];
-//              float rowGradient = batch_gradients[OUTPUT_GRADIENT_OFFSET + record * 4u + row];
-                partialGradient += rowGradient * batch_activations[(4u * RECORDS_PER_CHUNK + record) * 4u + quad];
-//              partialGradient += rowGradient * batch_activations[(4u * RECORDS_PER_CHUNK + record) * 4u + quad];
-            }
-//          }
-        } else {
-//      } else {
-            [ForceUnroll]
-//          [ForceUnroll]
-            for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
-//          for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
-                uint gradientOffset = OUTPUT_GRADIENT_OFFSET + record * 4u;
-//              uint gradientOffset = OUTPUT_GRADIENT_OFFSET + record * 4u;
-                partialGradient += float4(batch_gradients[gradientOffset + 0u], batch_gradients[gradientOffset + 1u], batch_gradients[gradientOffset + 2u], 0.0);
-//              partialGradient += float4(batch_gradients[gradientOffset + 0u], batch_gradients[gradientOffset + 1u], batch_gradients[gradientOffset + 2u], 0.0);
-            }
-//          }
+        [ForceUnroll]
+//      [ForceUnroll]
+        for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
+//      for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
+            partialGradient += batch_gradients[(layer * RECORDS_PER_CHUNK + record) * 4u + quad];
+//          partialGradient += batch_gradients[(layer * RECORDS_PER_CHUNK + record) * 4u + quad];
         }
 //      }
         return partialGradient;
@@ -327,51 +333,68 @@
     }
 //  }
 
-    // Adam step for one float4 segment of the network; the padding lane past the last parameter is left alone.
-//  // Adam step for one float4 segment of the network; the padding lane past the last parameter is left alone.
-    void applyAdamSegment(uint segment, float4 accumulatedGradient, float biasCorrection1, float biasCorrection2) {
-//  void applyAdamSegment(uint segment, float4 accumulatedGradient, float biasCorrection1, float biasCorrection2) {
-        float4 segmentWeights = nrcLoadSharedWeights(segment);
-//      float4 segmentWeights = nrcLoadSharedWeights(segment);
+    float4 reduceOutputWeightSegment(uint outWeightIndex) {
+//  float4 reduceOutputWeightSegment(uint outWeightIndex) {
+        uint row = outWeightIndex / 4u;
+//      uint row = outWeightIndex / 4u;
+        uint quad = outWeightIndex % 4u;
+//      uint quad = outWeightIndex % 4u;
+        float4 partialGradient = float4(0.0);
+//      float4 partialGradient = float4(0.0);
         [ForceUnroll]
 //      [ForceUnroll]
-        for (uint lane = 0u; lane < 4u; lane++) {
-//      for (uint lane = 0u; lane < 4u; lane++) {
-            uint parameterIndex = segment * 4u + lane;
-//          uint parameterIndex = segment * 4u + lane;
-            if (parameterIndex < NRC_NETWORK_FLOAT_COUNT) {
-//          if (parameterIndex < NRC_NETWORK_FLOAT_COUNT) {
-                float averagedGradient = accumulatedGradient[lane] / float(BATCH_SIZE);
-//              float averagedGradient = accumulatedGradient[lane] / float(BATCH_SIZE);
-                averagedGradient = clamp(averagedGradient, -1.0, 1.0);
-//              averagedGradient = clamp(averagedGradient, -1.0, 1.0);
-
-                uint momentumIndex = 2278u + parameterIndex;
-//              uint momentumIndex = 2278u + parameterIndex;
-                uint velocityIndex = 3417u + parameterIndex;
-//              uint velocityIndex = 3417u + parameterIndex;
-
-                float momentum = neuralNetworkWeights[momentumIndex] * 0.9 + 0.1 * averagedGradient;
-//              float momentum = neuralNetworkWeights[momentumIndex] * 0.9 + 0.1 * averagedGradient;
-                float velocity = neuralNetworkWeights[velocityIndex] * 0.99 + 0.01 * averagedGradient * averagedGradient;
-//              float velocity = neuralNetworkWeights[velocityIndex] * 0.99 + 0.01 * averagedGradient * averagedGradient;
-
-                neuralNetworkWeights[momentumIndex] = momentum;
-//              neuralNetworkWeights[momentumIndex] = momentum;
-                neuralNetworkWeights[velocityIndex] = velocity;
-//              neuralNetworkWeights[velocityIndex] = velocity;
-
-                float learningRate = 0.002;
-//              float learningRate = 0.002;
-                float update = learningRate * (momentum / biasCorrection1) / (sqrt(velocity / biasCorrection2) + 1.0e-8);
-//              float update = learningRate * (momentum / biasCorrection1) / (sqrt(velocity / biasCorrection2) + 1.0e-8);
-
-                segmentWeights[lane] -= update;
-//              segmentWeights[lane] -= update;
-            }
-//          }
+        for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
+//      for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
+            float4 outGrad = batch_gradients[OUTPUT_GRADIENT_OFFSET + record];
+//          float4 outGrad = batch_gradients[OUTPUT_GRADIENT_OFFSET + record];
+            float rowGradient = (row == 0u) ? outGrad.x : ((row == 1u) ? outGrad.y : outGrad.z);
+//          float rowGradient = (row == 0u) ? outGrad.x : ((row == 1u) ? outGrad.y : outGrad.z);
+            partialGradient += rowGradient * batch_activations[(4u * RECORDS_PER_CHUNK + record) * 4u + quad];
+//          partialGradient += rowGradient * batch_activations[(4u * RECORDS_PER_CHUNK + record) * 4u + quad];
         }
 //      }
+        return partialGradient;
+//      return partialGradient;
+    }
+//  }
+
+    float4 reduceOutputBiasSegment() {
+//  float4 reduceOutputBiasSegment() {
+        float4 partialGradient = float4(0.0);
+//      float4 partialGradient = float4(0.0);
+        [ForceUnroll]
+//      [ForceUnroll]
+        for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
+//      for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
+            partialGradient += batch_gradients[OUTPUT_GRADIENT_OFFSET + record];
+//          partialGradient += batch_gradients[OUTPUT_GRADIENT_OFFSET + record];
+        }
+//      }
+        return partialGradient;
+//      return partialGradient;
+    }
+//  }
+
+    // Adam step for one float4 segment of the network; momentum and velocity stay in registers across the
+//  // Adam step for one float4 segment of the network; momentum and velocity stay in registers across the
+    // mini-batch loop (loaded once before and written back once after) instead of hitting global memory every step.
+//  // mini-batch loop (loaded once before and written back once after) instead of hitting global memory every step.
+    void applyAdamSegment(uint segment, float4 accumulatedGradient, float biasCorrection1, float biasCorrection2, inout float4 momentum, inout float4 velocity) {
+//  void applyAdamSegment(uint segment, float4 accumulatedGradient, float biasCorrection1, float biasCorrection2, inout float4 momentum, inout float4 velocity) {
+        float4 segmentWeights = nrcLoadSharedWeights(segment);
+//      float4 segmentWeights = nrcLoadSharedWeights(segment);
+        float4 averagedGradient = clamp(accumulatedGradient * (1.0 / float(BATCH_SIZE)), float4(-1.0), float4(1.0));
+//      float4 averagedGradient = clamp(accumulatedGradient * (1.0 / float(BATCH_SIZE)), float4(-1.0), float4(1.0));
+        momentum = momentum * 0.9 + 0.1 * averagedGradient;
+//      momentum = momentum * 0.9 + 0.1 * averagedGradient;
+        velocity = velocity * 0.99 + 0.01 * averagedGradient * averagedGradient;
+//      velocity = velocity * 0.99 + 0.01 * averagedGradient * averagedGradient;
+        float learningRate = 0.002;
+//      float learningRate = 0.002;
+        float4 update = learningRate * (momentum / biasCorrection1) / (sqrt(velocity / biasCorrection2) + 1.0e-8);
+//      float4 update = learningRate * (momentum / biasCorrection1) / (sqrt(velocity / biasCorrection2) + 1.0e-8);
+        segmentWeights -= update;
+//      segmentWeights -= update;
         nrcStoreSharedWeights(segment, segmentWeights);
 //      nrcStoreSharedWeights(segment, segmentWeights);
     }
@@ -388,8 +411,68 @@
 
         if (localIndex == 0u) {
 //      if (localIndex == 0u) {
-            shared_max_records = min(trainingRecordCounter[0], MAX_TRAINING_RECORDS);
-//          shared_max_records = min(trainingRecordCounter[0], MAX_TRAINING_RECORDS);
+            uint count = min(trainingRecordCounter[0], MAX_TRAINING_RECORDS);
+//          uint count = min(trainingRecordCounter[0], MAX_TRAINING_RECORDS);
+            shared_max_records = count;
+//          shared_max_records = count;
+            shared_effective_steps = (count > 0u) ? min(TRAINING_STEPS, (count + BATCH_SIZE - 1u) / BATCH_SIZE) : 0u;
+//          shared_effective_steps = (count > 0u) ? min(TRAINING_STEPS, (count + BATCH_SIZE - 1u) / BATCH_SIZE) : 0u;
+            // Per-frame coprime bijection over [0, count) so mini-batches are decorrelated across frames
+//          // Per-frame coprime bijection over [0, count) so mini-batches are decorrelated across frames
+            // instead of walking records in fixed atomic-append order.
+//          // instead of walking records in fixed atomic-append order.
+            uint frameHash = uTrainingStep * 747796405u + 2891336453u;
+//          uint frameHash = uTrainingStep * 747796405u + 2891336453u;
+            frameHash = ((frameHash >> ((frameHash >> 28u) + 4u)) ^ frameHash) * 277803737u;
+//          frameHash = ((frameHash >> ((frameHash >> 28u) + 4u)) ^ frameHash) * 277803737u;
+            frameHash = (frameHash >> 22u) ^ frameHash;
+//          frameHash = (frameHash >> 22u) ^ frameHash;
+            shared_record_offset = (count > 0u) ? (frameHash % count) : 0u;
+//          shared_record_offset = (count > 0u) ? (frameHash % count) : 0u;
+            uint stride = 1u;
+//          uint stride = 1u;
+            if (count > 1u) {
+//          if (count > 1u) {
+                stride = ((frameHash >> 11u) % (count - 1u)) + 1u;
+//              stride = ((frameHash >> 11u) % (count - 1u)) + 1u;
+                bool foundCoprime = false;
+//              bool foundCoprime = false;
+                for (uint attempt = 0u; attempt < 32u; attempt++) {
+//              for (uint attempt = 0u; attempt < 32u; attempt++) {
+                    uint a = stride;
+//                  uint a = stride;
+                    uint b = count;
+//                  uint b = count;
+                    while (b != 0u) {
+//                  while (b != 0u) {
+                        uint rem = a % b;
+//                      uint rem = a % b;
+                        a = b;
+//                      a = b;
+                        b = rem;
+//                      b = rem;
+                    }
+//                  }
+                    if (a == 1u) {
+//                  if (a == 1u) {
+                        foundCoprime = true;
+//                      foundCoprime = true;
+                        break;
+//                      break;
+                    }
+//                  }
+                    stride = (stride + 1u) % count;
+//                  stride = (stride + 1u) % count;
+                    if (stride == 0u) stride = 1u;
+//                  if (stride == 0u) stride = 1u;
+                }
+//              }
+                if (!foundCoprime) stride = 1u;
+//              if (!foundCoprime) stride = 1u;
+            }
+//          }
+            shared_record_stride = stride;
+//          shared_record_stride = stride;
         }
 //      }
 
@@ -420,6 +503,12 @@
 
         uint maxRecords = shared_max_records;
 //      uint maxRecords = shared_max_records;
+        uint effectiveSteps = shared_effective_steps;
+//      uint effectiveSteps = shared_effective_steps;
+        uint recordOffset = shared_record_offset;
+//      uint recordOffset = shared_record_offset;
+        uint recordStride = shared_record_stride;
+//      uint recordStride = shared_record_stride;
         // No records gathered: there is nothing to train on, and the network and its EMA copy stay exactly as they are.
 //      // No records gathered: there is nothing to train on, and the network and its EMA copy stay exactly as they are.
         // maxRecords comes from shared memory, so this exit is uniform across the workgroup.
@@ -449,19 +538,68 @@
 //      uint quadFirstLane = WaveGetLaneIndex() & ~(LANES_PER_RECORD - 1u);
         bool ownsMainSegment = localIndex < MAIN_SEGMENT_COUNT;
 //      bool ownsMainSegment = localIndex < MAIN_SEGMENT_COUNT;
-        bool ownsExtraSegment = localIndex >= MAIN_SEGMENT_COUNT && localIndex < MAIN_SEGMENT_COUNT + EXTRA_SEGMENT_COUNT;
-//      bool ownsExtraSegment = localIndex >= MAIN_SEGMENT_COUNT && localIndex < MAIN_SEGMENT_COUNT + EXTRA_SEGMENT_COUNT;
-        uint extraIndex = localIndex - MAIN_SEGMENT_COUNT;
-//      uint extraIndex = localIndex - MAIN_SEGMENT_COUNT;
-        uint ownedSegment = ownsMainSegment ? mainSegment(localIndex) : (ownsExtraSegment ? extraSegment(extraIndex) : 0u);
-//      uint ownedSegment = ownsMainSegment ? mainSegment(localIndex) : (ownsExtraSegment ? extraSegment(extraIndex) : 0u);
+        bool ownsHiddenBias = localIndex >= HIDDEN_BIAS_THREAD_BASE && localIndex < HIDDEN_BIAS_THREAD_BASE + HIDDEN_BIAS_SEGMENT_COUNT;
+//      bool ownsHiddenBias = localIndex >= HIDDEN_BIAS_THREAD_BASE && localIndex < HIDDEN_BIAS_THREAD_BASE + HIDDEN_BIAS_SEGMENT_COUNT;
+        bool ownsOutputWeight = localIndex >= OUTPUT_WEIGHT_THREAD_BASE && localIndex < OUTPUT_WEIGHT_THREAD_BASE + OUTPUT_WEIGHT_SEGMENT_COUNT;
+//      bool ownsOutputWeight = localIndex >= OUTPUT_WEIGHT_THREAD_BASE && localIndex < OUTPUT_WEIGHT_THREAD_BASE + OUTPUT_WEIGHT_SEGMENT_COUNT;
+        bool ownsOutputBias = localIndex == OUTPUT_BIAS_THREAD;
+//      bool ownsOutputBias = localIndex == OUTPUT_BIAS_THREAD;
+        bool ownsAnySegment = ownsMainSegment || ownsHiddenBias || ownsOutputWeight || ownsOutputBias;
+//      bool ownsAnySegment = ownsMainSegment || ownsHiddenBias || ownsOutputWeight || ownsOutputBias;
+        uint ownedSegment = 0u;
+//      uint ownedSegment = 0u;
+        if (ownsMainSegment) {
+//      if (ownsMainSegment) {
+            ownedSegment = mainSegment(localIndex);
+//          ownedSegment = mainSegment(localIndex);
+        } else if (ownsHiddenBias) {
+//      } else if (ownsHiddenBias) {
+            ownedSegment = hiddenBiasSegment(localIndex - HIDDEN_BIAS_THREAD_BASE);
+//          ownedSegment = hiddenBiasSegment(localIndex - HIDDEN_BIAS_THREAD_BASE);
+        } else if (ownsOutputWeight) {
+//      } else if (ownsOutputWeight) {
+            ownedSegment = NRC_OUTPUT_WEIGHTS_FLOAT4_OFFSET + (localIndex - OUTPUT_WEIGHT_THREAD_BASE);
+//          ownedSegment = NRC_OUTPUT_WEIGHTS_FLOAT4_OFFSET + (localIndex - OUTPUT_WEIGHT_THREAD_BASE);
+        } else if (ownsOutputBias) {
+//      } else if (ownsOutputBias) {
+            ownedSegment = NRC_OUTPUT_BIAS_FLOAT4_OFFSET;
+//          ownedSegment = NRC_OUTPUT_BIAS_FLOAT4_OFFSET;
+        }
+//      }
 
-        // Mini-batch SGD (32 steps of batch size 256)
-//      // Mini-batch SGD (32 steps of batch size 256)
-        for (uint step = 0u; step < TRAINING_STEPS; step++) {
-//      for (uint step = 0u; step < TRAINING_STEPS; step++) {
-            uint recordIndex = (step * BATCH_SIZE + record) % maxRecords;
-//          uint recordIndex = (step * BATCH_SIZE + record) % maxRecords;
+        float4 ownedMomentum = float4(0.0);
+//      float4 ownedMomentum = float4(0.0);
+        float4 ownedVelocity = float4(0.0);
+//      float4 ownedVelocity = float4(0.0);
+        if (ownsAnySegment) {
+//      if (ownsAnySegment) {
+            [ForceUnroll]
+//          [ForceUnroll]
+            for (uint lane = 0u; lane < 4u; lane++) {
+//          for (uint lane = 0u; lane < 4u; lane++) {
+                uint parameterIndex = ownedSegment * 4u + lane;
+//              uint parameterIndex = ownedSegment * 4u + lane;
+                if (parameterIndex < NRC_NETWORK_FLOAT_COUNT) {
+//              if (parameterIndex < NRC_NETWORK_FLOAT_COUNT) {
+                    ownedMomentum[lane] = neuralNetworkWeights[2278u + parameterIndex];
+//                  ownedMomentum[lane] = neuralNetworkWeights[2278u + parameterIndex];
+                    ownedVelocity[lane] = neuralNetworkWeights[3417u + parameterIndex];
+//                  ownedVelocity[lane] = neuralNetworkWeights[3417u + parameterIndex];
+                }
+//              }
+            }
+//          }
+        }
+//      }
+
+        // Mini-batch SGD (up to 32 steps of batch size 256, capped to 1 epoch when fewer records were gathered)
+//      // Mini-batch SGD (up to 32 steps of batch size 256, capped to 1 epoch when fewer records were gathered)
+        for (uint step = 0u; step < effectiveSteps; step++) {
+//      for (uint step = 0u; step < effectiveSteps; step++) {
+            uint linearIdx = step * BATCH_SIZE + record;
+//          uint linearIdx = step * BATCH_SIZE + record;
+            uint recordIndex = (recordOffset + (linearIdx % maxRecords) * recordStride) % maxRecords;
+//          uint recordIndex = (recordOffset + (linearIdx % maxRecords) * recordStride) % maxRecords;
 
             uint baseOffset = recordIndex * 9u;
 //          uint baseOffset = recordIndex * 9u;
@@ -516,8 +654,10 @@
 //              // to [-1, 1] before Adam. Keeping this per-sample guard above the target range avoids asymmetric Huber
                 // clipping on high-radiance emitter hits, which otherwise biases the L2 mean strictly downward.
 //              // clipping on high-radiance emitter hits, which otherwise biases the L2 mean strictly downward.
-                localGradOutput[i] = clamp(sum - targetRadiance[int(i)], -20.0, 20.0);
-//              localGradOutput[i] = clamp(sum - targetRadiance[int(i)], -20.0, 20.0);
+                float rawGrad = sum - targetRadiance[int(i)];
+//              float rawGrad = sum - targetRadiance[int(i)];
+                localGradOutput[i] = (isnan(rawGrad) || isinf(rawGrad)) ? 0.0 : clamp(rawGrad, -20.0, 20.0);
+//              localGradOutput[i] = (isnan(rawGrad) || isinf(rawGrad)) ? 0.0 : clamp(rawGrad, -20.0, 20.0);
             }
 //          }
 
@@ -573,14 +713,8 @@
 //                  stageHiddenGradientQuad(3u, chunkRecord, quad, gradHidden4Quad);
                     if (quad == 0u) {
 //                  if (quad == 0u) {
-                        [ForceUnroll]
-//                      [ForceUnroll]
-                        for (uint i = 0u; i < 3u; i++) {
-//                      for (uint i = 0u; i < 3u; i++) {
-                            batch_gradients[OUTPUT_GRADIENT_OFFSET + chunkRecord * 4u + i] = localGradOutput[i];
-//                          batch_gradients[OUTPUT_GRADIENT_OFFSET + chunkRecord * 4u + i] = localGradOutput[i];
-                        }
-//                      }
+                        batch_gradients[OUTPUT_GRADIENT_OFFSET + chunkRecord] = float4(localGradOutput[0], localGradOutput[1], localGradOutput[2], 0.0);
+//                      batch_gradients[OUTPUT_GRADIENT_OFFSET + chunkRecord] = float4(localGradOutput[0], localGradOutput[1], localGradOutput[2], 0.0);
                     }
 //                  }
                 }
@@ -592,10 +726,18 @@
 //              if (ownsMainSegment) {
                     accumulatedGradient += reduceMainSegment(localIndex);
 //                  accumulatedGradient += reduceMainSegment(localIndex);
-                } else if (ownsExtraSegment) {
-//              } else if (ownsExtraSegment) {
-                    accumulatedGradient += reduceExtraSegment(extraIndex);
-//                  accumulatedGradient += reduceExtraSegment(extraIndex);
+                } else if (ownsHiddenBias) {
+//              } else if (ownsHiddenBias) {
+                    accumulatedGradient += reduceHiddenBiasSegment(localIndex - HIDDEN_BIAS_THREAD_BASE);
+//                  accumulatedGradient += reduceHiddenBiasSegment(localIndex - HIDDEN_BIAS_THREAD_BASE);
+                } else if (ownsOutputWeight) {
+//              } else if (ownsOutputWeight) {
+                    accumulatedGradient += reduceOutputWeightSegment(localIndex - OUTPUT_WEIGHT_THREAD_BASE);
+//                  accumulatedGradient += reduceOutputWeightSegment(localIndex - OUTPUT_WEIGHT_THREAD_BASE);
+                } else if (ownsOutputBias) {
+//              } else if (ownsOutputBias) {
+                    accumulatedGradient += reduceOutputBiasSegment();
+//                  accumulatedGradient += reduceOutputBiasSegment();
                 }
 //              }
                 GroupMemoryBarrierWithGroupSync();
@@ -611,14 +753,37 @@
 //          float biasCorrection1 = 1.0 - pow(0.9, globalTrainingStep);
             float biasCorrection2 = 1.0 - pow(0.99, globalTrainingStep);
 //          float biasCorrection2 = 1.0 - pow(0.99, globalTrainingStep);
-            if (ownsMainSegment || ownsExtraSegment) {
-//          if (ownsMainSegment || ownsExtraSegment) {
-                applyAdamSegment(ownedSegment, accumulatedGradient, biasCorrection1, biasCorrection2);
-//              applyAdamSegment(ownedSegment, accumulatedGradient, biasCorrection1, biasCorrection2);
+            if (ownsAnySegment) {
+//          if (ownsAnySegment) {
+                applyAdamSegment(ownedSegment, accumulatedGradient, biasCorrection1, biasCorrection2, ownedMomentum, ownedVelocity);
+//              applyAdamSegment(ownedSegment, accumulatedGradient, biasCorrection1, biasCorrection2, ownedMomentum, ownedVelocity);
             }
 //          }
             GroupMemoryBarrierWithGroupSync();
 //          GroupMemoryBarrierWithGroupSync();
+        }
+//      }
+
+        // Write back register-resident Adam optimizer state once per frame.
+//      // Write back register-resident Adam optimizer state once per frame.
+        if (ownsAnySegment) {
+//      if (ownsAnySegment) {
+            [ForceUnroll]
+//          [ForceUnroll]
+            for (uint lane = 0u; lane < 4u; lane++) {
+//          for (uint lane = 0u; lane < 4u; lane++) {
+                uint parameterIndex = ownedSegment * 4u + lane;
+//              uint parameterIndex = ownedSegment * 4u + lane;
+                if (parameterIndex < NRC_NETWORK_FLOAT_COUNT) {
+//              if (parameterIndex < NRC_NETWORK_FLOAT_COUNT) {
+                    neuralNetworkWeights[2278u + parameterIndex] = ownedMomentum[lane];
+//                  neuralNetworkWeights[2278u + parameterIndex] = ownedMomentum[lane];
+                    neuralNetworkWeights[3417u + parameterIndex] = ownedVelocity[lane];
+//                  neuralNetworkWeights[3417u + parameterIndex] = ownedVelocity[lane];
+                }
+//              }
+            }
+//          }
         }
 //      }
 

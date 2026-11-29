@@ -172,8 +172,8 @@
 //      // Seed with uCacheFrameCounter rather than uFrameCount so moving-camera frames (where uFrameCount resets to 1)
         // still draw fresh per-frame random sequences for temporal reuse instead of repeating the same candidates.
 //      // still draw fresh per-frame random sequences for temporal reuse instead of repeating the same candidates.
-        seed = uint(float(pixel.x) * 1973.0 + float(pixel.y) * 9277.0) + uCacheFrameCounter * 26699u + 104729u;
-//      seed = uint(float(pixel.x) * 1973.0 + float(pixel.y) * 9277.0) + uCacheFrameCounter * 26699u + 104729u;
+        seed = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uCacheFrameCounter * 26699u + 104729u;
+//      seed = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uCacheFrameCounter * 26699u + 104729u;
         seed = wang_hash(seed);
 //      seed = wang_hash(seed);
     }
@@ -335,8 +335,18 @@
 
         float4 sampleGlobalNormal = textureGeometryGlobalNormal.Load(int3(pixelCoordinates, 0));
 //      float4 sampleGlobalNormal = textureGeometryGlobalNormal.Load(int3(pixelCoordinates, 0));
-        float3 geoNormal = normalize(sampleGlobalNormal.xyz);
-//      float3 geoNormal = normalize(sampleGlobalNormal.xyz);
+        float geoNormalLenSq = dot(sampleGlobalNormal.xyz, sampleGlobalNormal.xyz);
+//      float geoNormalLenSq = dot(sampleGlobalNormal.xyz, sampleGlobalNormal.xyz);
+        if (!(geoNormalLenSq > 1.0e-12)) {
+//      if (!(geoNormalLenSq > 1.0e-12)) {
+            writeInvalidReservoir(pixelIndex);
+//          writeInvalidReservoir(pixelIndex);
+            return;
+//          return;
+        }
+//      }
+        float3 geoNormal = sampleGlobalNormal.xyz * rsqrt(geoNormalLenSq);
+//      float3 geoNormal = sampleGlobalNormal.xyz * rsqrt(geoNormalLenSq);
         if (dot(rayDirection, geoNormal) >= 0.0) {
 //      if (dot(rayDirection, geoNormal) >= 0.0) {
             geoNormal = -geoNormal;
@@ -427,14 +437,16 @@
 //          }
             if (material.textureIndexTransmission > -0.5) {
 //          if (material.textureIndexTransmission > -0.5) {
-                float transTex = (abs(material.textureIndexTransmission - sampledOrmLayer) < 0.25)
-//              float transTex = (abs(material.textureIndexTransmission - sampledOrmLayer) < 0.25)
-                    ? cachedOrm.b
-//                  ? cachedOrm.b
-                    : uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexTransmission), textureLodLevel).b;
-//                  : uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexTransmission), textureLodLevel).b;
-                transmission *= transTex;
-//              transmission *= transTex;
+                if (abs(material.textureIndexTransmission - sampledOrmLayer) >= 0.25) {
+//              if (abs(material.textureIndexTransmission - sampledOrmLayer) >= 0.25) {
+                    sampledOrmLayer = material.textureIndexTransmission;
+//                  sampledOrmLayer = material.textureIndexTransmission;
+                    cachedOrm = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, sampledOrmLayer), textureLodLevel);
+//                  cachedOrm = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, sampledOrmLayer), textureLodLevel);
+                }
+//              }
+                transmission *= cachedOrm.b;
+//              transmission *= cachedOrm.b;
             }
 //          }
             if (transmission > 0.0) {
@@ -470,8 +482,10 @@
 //          if (material.textureIndexNormal > -0.5) {
                 float3 tangentSpaceNormal = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexNormal), textureLodLevel).rgb * 2.0 - 1.0;
 //              float3 tangentSpaceNormal = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexNormal), textureLodLevel).rgb * 2.0 - 1.0;
-                float3 tangentVector = normalize(sampleGlobalTangent.xyz);
-//              float3 tangentVector = normalize(sampleGlobalTangent.xyz);
+                float tangentLenSq = dot(sampleGlobalTangent.xyz, sampleGlobalTangent.xyz);
+//              float tangentLenSq = dot(sampleGlobalTangent.xyz, sampleGlobalTangent.xyz);
+                float3 tangentVector = (tangentLenSq > 1.0e-12) ? (sampleGlobalTangent.xyz * rsqrt(tangentLenSq)) : float3(0.0);
+//              float3 tangentVector = (tangentLenSq > 1.0e-12) ? (sampleGlobalTangent.xyz * rsqrt(tangentLenSq)) : float3(0.0);
                 float3 orthogonalizedTangent = tangentVector - dot(tangentVector, geoNormal) * geoNormal;
 //              float3 orthogonalizedTangent = tangentVector - dot(tangentVector, geoNormal) * geoNormal;
                 if (dot(orthogonalizedTangent, orthogonalizedTangent) > EPSILON_MATH) {
@@ -490,10 +504,14 @@
 //              float3 bitangentVector = cross(geoNormal, tangentVector);
                 float3x3 tangentToWorldMatrix = float3x3(tangentVector, bitangentVector, geoNormal);
 //              float3x3 tangentToWorldMatrix = float3x3(tangentVector, bitangentVector, geoNormal);
-                shadingNormal = normalize(mul(tangentSpaceNormal, tangentToWorldMatrix));
-//              shadingNormal = normalize(mul(tangentSpaceNormal, tangentToWorldMatrix));
-                if (dot(shadingNormal, viewDirection) <= 0.0) {
-//              if (dot(shadingNormal, viewDirection) <= 0.0) {
+                float3 rawShadingNormal = mul(tangentSpaceNormal, tangentToWorldMatrix);
+//              float3 rawShadingNormal = mul(tangentSpaceNormal, tangentToWorldMatrix);
+                float shadingNormalLenSq = dot(rawShadingNormal, rawShadingNormal);
+//              float shadingNormalLenSq = dot(rawShadingNormal, rawShadingNormal);
+                shadingNormal = (shadingNormalLenSq > 1.0e-12) ? (rawShadingNormal * rsqrt(shadingNormalLenSq)) : geoNormal;
+//              shadingNormal = (shadingNormalLenSq > 1.0e-12) ? (rawShadingNormal * rsqrt(shadingNormalLenSq)) : geoNormal;
+                if (!(dot(shadingNormal, viewDirection) > 0.0)) {
+//              if (!(dot(shadingNormal, viewDirection) > 0.0)) {
                     shadingNormal = geoNormal;
 //                  shadingNormal = geoNormal;
                 }
@@ -578,8 +596,8 @@
 //          float3 quantizedCandNormal = unpackOctSnorm16x2(packedCandNormal);
             float3 exactToSample = toCenter + quantizedCandNormal * lightRadius;
 //          float3 exactToSample = toCenter + quantizedCandNormal * lightRadius;
-            if (dot(exactToSample, quantizedGeoNormal) <= 0.0 || dot(exactToSample, quantizedShadingNormal) <= 0.0) {
-//          if (dot(exactToSample, quantizedGeoNormal) <= 0.0 || dot(exactToSample, quantizedShadingNormal) <= 0.0) {
+            if (dot(exactToSample, quantizedGeoNormal) <= 0.0 || dot(exactToSample, quantizedShadingNormal) <= 0.0 || dot(quantizedCandNormal, -exactToSample) <= 0.0) {
+//          if (dot(exactToSample, quantizedGeoNormal) <= 0.0 || dot(exactToSample, quantizedShadingNormal) <= 0.0 || dot(quantizedCandNormal, -exactToSample) <= 0.0) {
                 continue;
 //              continue;
             }
@@ -630,8 +648,12 @@
 //          float prevHitDistance = length(hitPoint - uPreviousCameraPosition);
             float minShadingDot = lerp(0.99, 0.65, quantizedRoughness);
 //          float minShadingDot = lerp(0.99, 0.65, quantizedRoughness);
-            uint usedTemporalIndex = 0xFFFFFFFFu;
-//          uint usedTemporalIndex = 0xFFFFFFFFu;
+            uint usedTap0 = 0xFFFFFFFFu;
+//          uint usedTap0 = 0xFFFFFFFFu;
+            uint usedTap1 = 0xFFFFFFFFu;
+//          uint usedTap1 = 0xFFFFFFFFu;
+            uint usedTap2 = 0xFFFFFFFFu;
+//          uint usedTap2 = 0xFFFFFFFFu;
 
             bool canonHasValidSample = (canonLightIdx >= 0) && (canonTargetPdf > 0.0) && (canonContributionWeight > 0.0);
 //          bool canonHasValidSample = (canonLightIdx >= 0) && (canonTargetPdf > 0.0) && (canonContributionWeight > 0.0);
@@ -689,16 +711,18 @@
 //                  float radius = maxRadius * sqrt((float(tap - 1) + radialJitter) * INV_SPATIAL_SPIRAL_TAPS);
                     // prevScreenPos already sits in pixel-centre coordinates (x + 0.5, y + 0.5), so floor maps directly
 //                  // prevScreenPos already sits in pixel-centre coordinates (x + 0.5, y + 0.5), so floor maps directly
-                    // to the containing pixel without the +0.5 texel bias that round() would introduce.
-//                  // to the containing pixel without the +0.5 texel bias that round() would introduce.
-                    nx = clamp(int(floor(prevScreenPos.x + radius * spiralDir.x)), 0, uResolution.x - 1);
-//                  nx = clamp(int(floor(prevScreenPos.x + radius * spiralDir.x)), 0, uResolution.x - 1);
-                    ny = clamp(int(floor(prevScreenPos.y + radius * spiralDir.y)), 0, uResolution.y - 1);
-//                  ny = clamp(int(floor(prevScreenPos.y + radius * spiralDir.y)), 0, uResolution.y - 1);
+                    // to the containing pixel without the +0.5 texel bias that round() would introduce. Bounds-check
+//                  // to the containing pixel without the +0.5 texel bias that round() would introduce. Bounds-check
+                    // instead of clamping so off-screen / border reprojections never duplicate border reservoirs.
+//                  // instead of clamping so off-screen / border reprojections never duplicate border reservoirs.
+                    nx = int(floor(prevScreenPos.x + radius * spiralDir.x));
+//                  nx = int(floor(prevScreenPos.x + radius * spiralDir.x));
+                    ny = int(floor(prevScreenPos.y + radius * spiralDir.y));
+//                  ny = int(floor(prevScreenPos.y + radius * spiralDir.y));
                     spiralDir = float2(spiralDir.x * GOLDEN_COS - spiralDir.y * GOLDEN_SIN, spiralDir.x * GOLDEN_SIN + spiralDir.y * GOLDEN_COS);
 //                  spiralDir = float2(spiralDir.x * GOLDEN_COS - spiralDir.y * GOLDEN_SIN, spiralDir.x * GOLDEN_SIN + spiralDir.y * GOLDEN_COS);
-                    coordValid = true;
-//                  coordValid = true;
+                    coordValid = hasValidReproj && (nx >= 0) && (nx < uResolution.x) && (ny >= 0) && (ny < uResolution.y);
+//                  coordValid = hasValidReproj && (nx >= 0) && (nx < uResolution.x) && (ny >= 0) && (ny < uResolution.y);
                 }
 //              }
 
@@ -712,14 +736,16 @@
 //              if (coordValid) {
                     uint neighborIndex = uint(ny * uResolution.x + nx);
 //                  uint neighborIndex = uint(ny * uResolution.x + nx);
-                    if (tap == 0) {
-//                  if (tap == 0) {
-                        usedTemporalIndex = neighborIndex;
-//                      usedTemporalIndex = neighborIndex;
-                    }
-//                  }
-                    if (tap == 0 || neighborIndex != usedTemporalIndex) {
-//                  if (tap == 0 || neighborIndex != usedTemporalIndex) {
+                    bool isDuplicateTap = (neighborIndex == usedTap0) || (neighborIndex == usedTap1) || (neighborIndex == usedTap2);
+//                  bool isDuplicateTap = (neighborIndex == usedTap0) || (neighborIndex == usedTap1) || (neighborIndex == usedTap2);
+                    if (!isDuplicateTap) {
+//                  if (!isDuplicateTap) {
+                        if (tap == 0) usedTap0 = neighborIndex;
+//                      if (tap == 0) usedTap0 = neighborIndex;
+                        else if (tap == 1) usedTap1 = neighborIndex;
+//                      else if (tap == 1) usedTap1 = neighborIndex;
+                        else if (tap == 2) usedTap2 = neighborIndex;
+//                      else if (tap == 2) usedTap2 = neighborIndex;
                         Reservoir nRes = previousReservoirs[neighborIndex];
 //                      Reservoir nRes = previousReservoirs[neighborIndex];
                         float nCount = unpackReservoirSampleCount(nRes.light_and_count);
@@ -728,82 +754,86 @@
 //                      if (nCount > 0.0 && nRes.surface_depth > 0.0) {
                             float depthDiff = abs(nRes.surface_depth - prevHitDistance) / max(prevHitDistance, 1.0e-4);
 //                          float depthDiff = abs(nRes.surface_depth - prevHitDistance) / max(prevHitDistance, 1.0e-4);
-                            float3 nGeoNormal = unpackOctSnorm16x2(nRes.packed_geo_normal);
-//                          float3 nGeoNormal = unpackOctSnorm16x2(nRes.packed_geo_normal);
-                            float3 nShadingNormal = unpackOctSnorm16x2(nRes.packed_shading_normal);
-//                          float3 nShadingNormal = unpackOctSnorm16x2(nRes.packed_shading_normal);
                             float nRoughness = unpackReservoirRoughness(nRes.light_and_count);
 //                          float nRoughness = unpackReservoirRoughness(nRes.light_and_count);
                             float nMetallic = unpackReservoirMetallic(nRes.light_and_count);
 //                          float nMetallic = unpackReservoirMetallic(nRes.light_and_count);
-                            if (depthDiff < 0.1 && dot(nGeoNormal, quantizedGeoNormal) > 0.9 && dot(nShadingNormal, quantizedShadingNormal) > minShadingDot && abs(nRoughness - quantizedRoughness) < 0.25 && abs(nMetallic - quantizedMetallic) < 0.25) {
-//                          if (depthDiff < 0.1 && dot(nGeoNormal, quantizedGeoNormal) > 0.9 && dot(nShadingNormal, quantizedShadingNormal) > minShadingDot && abs(nRoughness - quantizedRoughness) < 0.25 && abs(nMetallic - quantizedMetallic) < 0.25) {
-                                tapAccepted = true;
-//                              tapAccepted = true;
-                                float capM = (tap == 0) ? RESTIR_M_CAP : RESTIR_SPATIAL_NEIGHBOR_M_CAP;
-//                              float capM = (tap == 0) ? RESTIR_M_CAP : RESTIR_SPATIAL_NEIGHBOR_M_CAP;
-                                float ci = min(nCount, capM);
-//                              float ci = min(nCount, capM);
-                                totalNeighborConfidence += ci;
-//                              totalNeighborConfidence += ci;
+                            if (depthDiff < 0.1 && abs(nRoughness - quantizedRoughness) < 0.25 && abs(nMetallic - quantizedMetallic) < 0.25) {
+//                          if (depthDiff < 0.1 && abs(nRoughness - quantizedRoughness) < 0.25 && abs(nMetallic - quantizedMetallic) < 0.25) {
+                                float3 nGeoNormal = unpackOctSnorm16x2(nRes.packed_geo_normal);
+//                              float3 nGeoNormal = unpackOctSnorm16x2(nRes.packed_geo_normal);
+                                float3 nShadingNormal = unpackOctSnorm16x2(nRes.packed_shading_normal);
+//                              float3 nShadingNormal = unpackOctSnorm16x2(nRes.packed_shading_normal);
+                                if (dot(nGeoNormal, quantizedGeoNormal) > 0.9 && dot(nShadingNormal, quantizedShadingNormal) > minShadingDot) {
+//                              if (dot(nGeoNormal, quantizedGeoNormal) > 0.9 && dot(nShadingNormal, quantizedShadingNormal) > minShadingDot) {
+                                    tapAccepted = true;
+//                                  tapAccepted = true;
+                                    float capM = (tap == 0) ? RESTIR_M_CAP : RESTIR_SPATIAL_NEIGHBOR_M_CAP;
+//                                  float capM = (tap == 0) ? RESTIR_M_CAP : RESTIR_SPATIAL_NEIGHBOR_M_CAP;
+                                    float ci = min(nCount, capM);
+//                                  float ci = min(nCount, capM);
+                                    totalNeighborConfidence += ci;
+//                                  totalNeighborConfidence += ci;
 
-                                if (canonHasValidSample) {
-//                              if (canonHasValidSample) {
-                                    float pNeighborAtCanon = 0.0;
-//                                  float pNeighborAtCanon = 0.0;
-                                    if (canonExistsInPrevLights) {
-//                                  if (canonExistsInPrevLights) {
-                                        float3 nRayVec = uPreviousRayBase + uPreviousPixelDeltaU * float(nx) + uPreviousPixelDeltaV * float(ny);
-//                                      float3 nRayVec = uPreviousRayBase + uPreviousPixelDeltaU * float(nx) + uPreviousPixelDeltaV * float(ny);
-                                        float3 nRayDir = nRayVec * rsqrt(max(dot(nRayVec, nRayVec), 1.0e-12));
-//                                      float3 nRayDir = nRayVec * rsqrt(max(dot(nRayVec, nRayVec), 1.0e-12));
-                                        float3 nHitPoint = uPreviousCameraPosition + nRayDir * nRes.surface_depth;
-//                                      float3 nHitPoint = uPreviousCameraPosition + nRayDir * nRes.surface_depth;
-                                        float3 nToCanonLight = prevCanonSampledLightPoint - nHitPoint;
-//                                      float3 nToCanonLight = prevCanonSampledLightPoint - nHitPoint;
-                                        if (dot(nToCanonLight, nGeoNormal) > -1.0e-5 && dot(nToCanonLight, nShadingNormal) > -1.0e-5) {
-//                                      if (dot(nToCanonLight, nGeoNormal) > -1.0e-5 && dot(nToCanonLight, nShadingNormal) > -1.0e-5) {
-                                            float3 nAlbedo = unpackAlbedoR11G11B10(nRes.packed_albedo);
-//                                          float3 nAlbedo = unpackAlbedoR11G11B10(nRes.packed_albedo);
-                                            ReSTIRSurface neighborSurface = buildReSTIRSurface(nHitPoint, nShadingNormal, nGeoNormal, -nRayDir, nAlbedo, nRoughness, nMetallic);
-//                                          ReSTIRSurface neighborSurface = buildReSTIRSurface(nHitPoint, nShadingNormal, nGeoNormal, -nRayDir, nAlbedo, nRoughness, nMetallic);
-                                            pNeighborAtCanon = evaluateReSTIRSurfaceTargetPdfForLight(neighborSurface, uPreviousPointLights[canonLightIdx], canonLightNormal);
-//                                          pNeighborAtCanon = evaluateReSTIRSurfaceTargetPdfForLight(neighborSurface, uPreviousPointLights[canonLightIdx], canonLightNormal);
+                                    if (canonHasValidSample) {
+//                                  if (canonHasValidSample) {
+                                        float pNeighborAtCanon = 0.0;
+//                                      float pNeighborAtCanon = 0.0;
+                                        if (canonExistsInPrevLights) {
+//                                      if (canonExistsInPrevLights) {
+                                            float3 nRayVec = uPreviousRayBase + uPreviousPixelDeltaU * float(nx) + uPreviousPixelDeltaV * float(ny);
+//                                          float3 nRayVec = uPreviousRayBase + uPreviousPixelDeltaU * float(nx) + uPreviousPixelDeltaV * float(ny);
+                                            float3 nRayDir = nRayVec * rsqrt(max(dot(nRayVec, nRayVec), 1.0e-12));
+//                                          float3 nRayDir = nRayVec * rsqrt(max(dot(nRayVec, nRayVec), 1.0e-12));
+                                            float3 nHitPoint = uPreviousCameraPosition + nRayDir * nRes.surface_depth;
+//                                          float3 nHitPoint = uPreviousCameraPosition + nRayDir * nRes.surface_depth;
+                                            float3 nToCanonLight = prevCanonSampledLightPoint - nHitPoint;
+//                                          float3 nToCanonLight = prevCanonSampledLightPoint - nHitPoint;
+                                            if (dot(nToCanonLight, nGeoNormal) > -1.0e-5 && dot(nToCanonLight, nShadingNormal) > -1.0e-5 && dot(canonLightNormal, -nToCanonLight) > 0.0) {
+//                                          if (dot(nToCanonLight, nGeoNormal) > -1.0e-5 && dot(nToCanonLight, nShadingNormal) > -1.0e-5 && dot(canonLightNormal, -nToCanonLight) > 0.0) {
+                                                float3 nAlbedo = unpackAlbedoR11G11B10(nRes.packed_albedo);
+//                                              float3 nAlbedo = unpackAlbedoR11G11B10(nRes.packed_albedo);
+                                                ReSTIRSurface neighborSurface = buildReSTIRSurface(nHitPoint, nShadingNormal, nGeoNormal, -nRayDir, nAlbedo, nRoughness, nMetallic);
+//                                              ReSTIRSurface neighborSurface = buildReSTIRSurface(nHitPoint, nShadingNormal, nGeoNormal, -nRayDir, nAlbedo, nRoughness, nMetallic);
+                                                pNeighborAtCanon = evaluateReSTIRSurfaceTargetPdfForLight(neighborSurface, uPreviousPointLights[canonLightIdx], canonLightNormal);
+//                                              pNeighborAtCanon = evaluateReSTIRSurfaceTargetPdfForLight(neighborSurface, uPreviousPointLights[canonLightIdx], canonLightNormal);
+                                            }
+//                                          }
+                                        }
+//                                      }
+                                        float denomCanon = canonConfidence * canonTargetPdf + (tapInvShare * ci) * pNeighborAtCanon;
+//                                      float denomCanon = canonConfidence * canonTargetPdf + (tapInvShare * ci) * pNeighborAtCanon;
+                                        if (denomCanon > 0.0) {
+//                                      if (denomCanon > 0.0) {
+                                            canonicalMisWeight += tapShare * ((canonConfidence * canonTargetPdf) / denomCanon);
+//                                          canonicalMisWeight += tapShare * ((canonConfidence * canonTargetPdf) / denomCanon);
                                         }
 //                                      }
                                     }
 //                                  }
-                                    float denomCanon = canonConfidence * canonTargetPdf + (tapInvShare * ci) * pNeighborAtCanon;
-//                                  float denomCanon = canonConfidence * canonTargetPdf + (tapInvShare * ci) * pNeighborAtCanon;
-                                    if (denomCanon > 0.0) {
-//                                  if (denomCanon > 0.0) {
-                                        canonicalMisWeight += tapShare * ((canonConfidence * canonTargetPdf) / denomCanon);
-//                                      canonicalMisWeight += tapShare * ((canonConfidence * canonTargetPdf) / denomCanon);
-                                    }
-//                                  }
-                                }
-//                              }
 
-                                int neighborLightIdx = unpackReservoirLightIndex(nRes.light_and_count);
-//                              int neighborLightIdx = unpackReservoirLightIndex(nRes.light_and_count);
-                                if (neighborLightIdx >= 0 && nRes.contribution_weight > 0.0 && nRes.target_pdf > 0.0) {
-//                              if (neighborLightIdx >= 0 && nRes.contribution_weight > 0.0 && nRes.target_pdf > 0.0) {
-                                    float3 neighborLightNormal = unpackOctSnorm16x2(nRes.packed_light_normal);
-//                                  float3 neighborLightNormal = unpackOctSnorm16x2(nRes.packed_light_normal);
-                                    float pCanonAtNeighbor = evaluateReSTIRSurfaceTargetPdf(canonSurface, neighborLightIdx, neighborLightNormal);
-//                                  float pCanonAtNeighbor = evaluateReSTIRSurfaceTargetPdf(canonSurface, neighborLightIdx, neighborLightNormal);
-                                    if (pCanonAtNeighbor > 0.0) {
-//                                  if (pCanonAtNeighbor > 0.0) {
-                                        float pNeighborOwn = nRes.target_pdf;
-//                                      float pNeighborOwn = nRes.target_pdf;
-                                        float denomNeighbor = canonConfidence * pCanonAtNeighbor + (tapInvShare * ci) * pNeighborOwn;
-//                                      float denomNeighbor = canonConfidence * pCanonAtNeighbor + (tapInvShare * ci) * pNeighborOwn;
-                                        float misWeightNeighbor = (denomNeighbor > 0.0) ? ((ci * pNeighborOwn) / denomNeighbor) : 0.0;
-//                                      float misWeightNeighbor = (denomNeighbor > 0.0) ? ((ci * pNeighborOwn) / denomNeighbor) : 0.0;
-                                        float streamWeightN = misWeightNeighbor * pCanonAtNeighbor * nRes.contribution_weight;
-//                                      float streamWeightN = misWeightNeighbor * pCanonAtNeighbor * nRes.contribution_weight;
-                                        streamReservoirCandidate(combLightIdx, combPackedNormal, combLightNormal, combTargetPdf, combWeightSum, neighborLightIdx, nRes.packed_light_normal, neighborLightNormal, pCanonAtNeighbor, streamWeightN);
-//                                      streamReservoirCandidate(combLightIdx, combPackedNormal, combLightNormal, combTargetPdf, combWeightSum, neighborLightIdx, nRes.packed_light_normal, neighborLightNormal, pCanonAtNeighbor, streamWeightN);
+                                    int neighborLightIdx = unpackReservoirLightIndex(nRes.light_and_count);
+//                                  int neighborLightIdx = unpackReservoirLightIndex(nRes.light_and_count);
+                                    if (neighborLightIdx >= 0 && nRes.contribution_weight > 0.0 && nRes.target_pdf > 0.0) {
+//                                  if (neighborLightIdx >= 0 && nRes.contribution_weight > 0.0 && nRes.target_pdf > 0.0) {
+                                        float3 neighborLightNormal = unpackOctSnorm16x2(nRes.packed_light_normal);
+//                                      float3 neighborLightNormal = unpackOctSnorm16x2(nRes.packed_light_normal);
+                                        float pCanonAtNeighbor = evaluateReSTIRSurfaceTargetPdf(canonSurface, neighborLightIdx, neighborLightNormal);
+//                                      float pCanonAtNeighbor = evaluateReSTIRSurfaceTargetPdf(canonSurface, neighborLightIdx, neighborLightNormal);
+                                        if (pCanonAtNeighbor > 0.0) {
+//                                      if (pCanonAtNeighbor > 0.0) {
+                                            float pNeighborOwn = nRes.target_pdf;
+//                                          float pNeighborOwn = nRes.target_pdf;
+                                            float denomNeighbor = canonConfidence * pCanonAtNeighbor + (tapInvShare * ci) * pNeighborOwn;
+//                                          float denomNeighbor = canonConfidence * pCanonAtNeighbor + (tapInvShare * ci) * pNeighborOwn;
+                                            float misWeightNeighbor = (denomNeighbor > 0.0) ? ((ci * pNeighborOwn) / denomNeighbor) : 0.0;
+//                                          float misWeightNeighbor = (denomNeighbor > 0.0) ? ((ci * pNeighborOwn) / denomNeighbor) : 0.0;
+                                            float streamWeightN = misWeightNeighbor * pCanonAtNeighbor * nRes.contribution_weight;
+//                                          float streamWeightN = misWeightNeighbor * pCanonAtNeighbor * nRes.contribution_weight;
+                                            streamReservoirCandidate(combLightIdx, combPackedNormal, combLightNormal, combTargetPdf, combWeightSum, neighborLightIdx, nRes.packed_light_normal, neighborLightNormal, pCanonAtNeighbor, streamWeightN);
+//                                          streamReservoirCandidate(combLightIdx, combPackedNormal, combLightNormal, combTargetPdf, combWeightSum, neighborLightIdx, nRes.packed_light_normal, neighborLightNormal, pCanonAtNeighbor, streamWeightN);
+                                        }
+//                                      }
                                     }
 //                                  }
                                 }
@@ -829,8 +859,8 @@
 //          if (totalNeighborConfidence > 0.0) {
                 if (canonHasValidSample) {
 //              if (canonHasValidSample) {
-                    float streamWeightCanon = canonicalMisWeight * canonTargetPdf * canonContributionWeight;
-//                  float streamWeightCanon = canonicalMisWeight * canonTargetPdf * canonContributionWeight;
+                    float streamWeightCanon = canonicalMisWeight * canonWeightSum;
+//                  float streamWeightCanon = canonicalMisWeight * canonWeightSum;
                     streamReservoirCandidate(combLightIdx, combPackedNormal, combLightNormal, combTargetPdf, combWeightSum, canonLightIdx, canonPackedNormal, canonLightNormal, canonTargetPdf, streamWeightCanon);
 //                  streamReservoirCandidate(combLightIdx, combPackedNormal, combLightNormal, combTargetPdf, combWeightSum, canonLightIdx, canonPackedNormal, canonLightNormal, canonTargetPdf, streamWeightCanon);
                 }

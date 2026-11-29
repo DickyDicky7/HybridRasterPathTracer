@@ -298,10 +298,10 @@
 //  }
     void initRNG(float2 pixel) {
 //  void initRNG(float2 pixel) {
-        // Use float coordinates, wang_hash, and monotonic uCacheFrameCounter so camera motion does not freeze RNG on frame 1
-//      // Use float coordinates, wang_hash, and monotonic uCacheFrameCounter so camera motion does not freeze RNG on frame 1
-        seed = uint(pixel.x * 1973.0 + pixel.y * 9277.0) + uCacheFrameCounter * 26699u;
-//      seed = uint(pixel.x * 1973.0 + pixel.y * 9277.0) + uCacheFrameCounter * 26699u;
+        // Use uint pixel coordinates, wang_hash, and monotonic uCacheFrameCounter so high resolutions and camera motion stay collision-free
+//      // Use uint pixel coordinates, wang_hash, and monotonic uCacheFrameCounter so high resolutions and camera motion stay collision-free
+        seed = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uCacheFrameCounter * 26699u;
+//      seed = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uCacheFrameCounter * 26699u;
         seed = wang_hash(seed);
 //      seed = wang_hash(seed);
     }
@@ -676,6 +676,8 @@
 //      float3 inverseRayDirection = 1.0 / safeRayDirection;
         int traversalStack[32];
 //      int traversalStack[32];
+        traversalStack[0] = 0;
+//      traversalStack[0] = 0;
         int traversalStackPointer = 0;
 //      int traversalStackPointer = 0;
 
@@ -690,13 +692,11 @@
         }
 //      }
 
-        traversalStack[traversalStackPointer++] = 0;
-//      traversalStack[traversalStackPointer++] = 0;
+        int currentNodeIndex = 0;
+//      int currentNodeIndex = 0;
 
-        while (traversalStackPointer > 0) {
-//      while (traversalStackPointer > 0) {
-            int currentNodeIndex = traversalStack[--traversalStackPointer];
-//          int currentNodeIndex = traversalStack[--traversalStackPointer];
+        while (true) {
+//      while (true) {
             Node currentNode = nodes[currentNodeIndex];
 //          Node currentNode = nodes[currentNodeIndex];
 
@@ -710,6 +710,10 @@
 //                  return true;
                 }
 //              }
+                if (traversalStackPointer == 0) break;
+//              if (traversalStackPointer == 0) break;
+                currentNodeIndex = traversalStack[--traversalStackPointer];
+//              currentNodeIndex = traversalStack[--traversalStackPointer];
                 continue;
 //              continue;
             }
@@ -732,25 +736,33 @@
             float rightChildDistance = calculateDistanceToAABB3D(inverseRayDirection, ray.origin, rayTravelDistanceLimit, rightChild.aabbMinAndLeftChild.xyz, rightChild.aabbMaxAndRightChild.xyz);
 //          float rightChildDistance = calculateDistanceToAABB3D(inverseRayDirection, ray.origin, rayTravelDistanceLimit, rightChild.aabbMinAndLeftChild.xyz, rightChild.aabbMaxAndRightChild.xyz);
 
-            if (leftChildDistance == MISS_DISTANCE && rightChildDistance == MISS_DISTANCE) continue;
-//          if (leftChildDistance == MISS_DISTANCE && rightChildDistance == MISS_DISTANCE) continue;
+            bool isLeftNearer = leftChildDistance < rightChildDistance;
+//          bool isLeftNearer = leftChildDistance < rightChildDistance;
+            float nearChildDistance = isLeftNearer ? leftChildDistance : rightChildDistance;
+//          float nearChildDistance = isLeftNearer ? leftChildDistance : rightChildDistance;
+            float farChildDistance = isLeftNearer ? rightChildDistance : leftChildDistance;
+//          float farChildDistance = isLeftNearer ? rightChildDistance : leftChildDistance;
+            int nearChildIndex = isLeftNearer ? leftChildIndex : rightChildIndex;
+//          int nearChildIndex = isLeftNearer ? leftChildIndex : rightChildIndex;
+            int farChildIndex = isLeftNearer ? rightChildIndex : leftChildIndex;
+//          int farChildIndex = isLeftNearer ? rightChildIndex : leftChildIndex;
 
-            if (traversalStackPointer <= 30) {
-//          if (traversalStackPointer <= 30) {
-                if (leftChildDistance < rightChildDistance) {
-//              if (leftChildDistance < rightChildDistance) {
-                    if (rightChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = rightChildIndex;
-//                  if (rightChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = rightChildIndex;
-                    if (leftChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = leftChildIndex;
-//                  if (leftChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = leftChildIndex;
-                } else {
-//              } else {
-                    if (leftChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = leftChildIndex;
-//                  if (leftChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = leftChildIndex;
-                    if (rightChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = rightChildIndex;
-//                  if (rightChildDistance < MISS_DISTANCE) traversalStack[traversalStackPointer++] = rightChildIndex;
+            if (nearChildDistance < MISS_DISTANCE) {
+//          if (nearChildDistance < MISS_DISTANCE) {
+                if (farChildDistance < MISS_DISTANCE && traversalStackPointer < 32) {
+//              if (farChildDistance < MISS_DISTANCE && traversalStackPointer < 32) {
+                    traversalStack[traversalStackPointer++] = farChildIndex;
+//                  traversalStack[traversalStackPointer++] = farChildIndex;
                 }
 //              }
+                currentNodeIndex = nearChildIndex;
+//              currentNodeIndex = nearChildIndex;
+            } else {
+//          } else {
+                if (traversalStackPointer == 0) break;
+//              if (traversalStackPointer == 0) break;
+                currentNodeIndex = traversalStack[--traversalStackPointer];
+//              currentNodeIndex = traversalStack[--traversalStackPointer];
             }
 //          }
         }
@@ -760,8 +772,8 @@
     }
 //  }
 
-    // BVH Nearest Hit Query (Closest-Hit Traversal): a stack-based search for the single closest intersection along a ray. As each nearer surface is discovered it shrinks the interval's upper bound to that hit distance, so every subsequent node-box and triangle test culls anything lying farther away; ordering child pushes by entry distance (nearest popped first) makes this tightening happen as early as possible. Once the stack drains, a final pass reconstructs the winning hit's interpolated UVs, normals, and tangents to feed the shading model.
-//  // BVH Nearest Hit Query (Closest-Hit Traversal): a stack-based search for the single closest intersection along a ray. As each nearer surface is discovered it shrinks the interval's upper bound to that hit distance, so every subsequent node-box and triangle test culls anything lying farther away; ordering child pushes by entry distance (nearest popped first) makes this tightening happen as early as possible. Once the stack drains, a final pass reconstructs the winning hit's interpolated UVs, normals, and tangents to feed the shading model.
+    // BVH Nearest Hit Query (Closest-Hit Traversal): a stack-based search for the single closest intersection along a ray. As each nearer surface is discovered it shrinks the interval's upper bound to that hit distance, so every subsequent node-box and triangle test culls anything lying farther away; ordering child pushes by entry distance (nearest walked directly, farther pushed with its entry distance) avoids redundant node reloads and AABB re-tests. Once the stack drains, a final pass reconstructs the winning hit's interpolated UVs, normals, and tangents to feed the shading model.
+//  // BVH Nearest Hit Query (Closest-Hit Traversal): a stack-based search for the single closest intersection along a ray. As each nearer surface is discovered it shrinks the interval's upper bound to that hit distance, so every subsequent node-box and triangle test culls anything lying farther away; ordering child pushes by entry distance (nearest walked directly, farther pushed with its entry distance) avoids redundant node reloads and AABB re-tests. Once the stack drains, a final pass reconstructs the winning hit's interpolated UVs, normals, and tangents to feed the shading model.
     RayHitResult traverseBVHClosestHit(Ray ray, Interval rayTravelDistanceLimit) {
 //  RayHitResult traverseBVHClosestHit(Ray ray, Interval rayTravelDistanceLimit) {
         RayHitResult closestHitResult;
@@ -791,16 +803,28 @@
 //      float3 inverseRayDirection = 1.0 / safeRayDirection;
         int traversalStack[32];
 //      int traversalStack[32];
+        float distStack[32];
+//      float distStack[32];
+        traversalStack[0] = 0;
+//      traversalStack[0] = 0;
+        distStack[0] = 0.0;
+//      distStack[0] = 0.0;
         int traversalStackPointer = 0;
 //      int traversalStackPointer = 0;
 
-        traversalStack[traversalStackPointer++] = 0;
-//      traversalStack[traversalStackPointer++] = 0;
+        Node rootNode = nodes[0];
+//      Node rootNode = nodes[0];
+        if (!intersectAABB_Interval(inverseRayDirection, ray.origin, rayTravelDistanceLimit, rootNode.aabbMinAndLeftChild.xyz, rootNode.aabbMaxAndRightChild.xyz)) {
+//      if (!intersectAABB_Interval(inverseRayDirection, ray.origin, rayTravelDistanceLimit, rootNode.aabbMinAndLeftChild.xyz, rootNode.aabbMaxAndRightChild.xyz)) {
+            return closestHitResult;
+//          return closestHitResult;
+        }
+//      }
+        int currentNodeIndex = 0;
+//      int currentNodeIndex = 0;
 
-        while (traversalStackPointer > 0) {
-//      while (traversalStackPointer > 0) {
-            int currentNodeIndex = traversalStack[--traversalStackPointer];
-//          int currentNodeIndex = traversalStack[--traversalStackPointer];
+        while (true) {
+//      while (true) {
             Node currentNode = nodes[currentNodeIndex];
 //          Node currentNode = nodes[currentNodeIndex];
 
@@ -810,9 +834,6 @@
 //          currentDistanceLimit.min = rayTravelDistanceLimit.min;
             currentDistanceLimit.max = closestHitDistance;
 //          currentDistanceLimit.max = closestHitDistance;
-
-            if (!intersectAABB_Interval(inverseRayDirection, ray.origin, currentDistanceLimit, currentNode.aabbMinAndLeftChild.xyz, currentNode.aabbMaxAndRightChild.xyz)) continue;
-//          if (!intersectAABB_Interval(inverseRayDirection, ray.origin, currentDistanceLimit, currentNode.aabbMinAndLeftChild.xyz, currentNode.aabbMaxAndRightChild.xyz)) continue;
 
             if (currentNode.aabbMinAndLeftChild.w < 0.0) { // Leaf
 //          if (currentNode.aabbMinAndLeftChild.w < 0.0) { // Leaf
@@ -828,6 +849,26 @@
 //                  closestHitDistance = candidateHit.hitDistance;
                 }
 //              }
+                bool foundNext = false;
+//              bool foundNext = false;
+                while (traversalStackPointer > 0) {
+//              while (traversalStackPointer > 0) {
+                    traversalStackPointer--;
+//                  traversalStackPointer--;
+                    if (distStack[traversalStackPointer] < closestHitDistance) {
+//                  if (distStack[traversalStackPointer] < closestHitDistance) {
+                        currentNodeIndex = traversalStack[traversalStackPointer];
+//                      currentNodeIndex = traversalStack[traversalStackPointer];
+                        foundNext = true;
+//                      foundNext = true;
+                        break;
+//                      break;
+                    }
+//                  }
+                }
+//              }
+                if (!foundNext) break;
+//              if (!foundNext) break;
                 continue;
 //              continue;
             }
@@ -849,25 +890,53 @@
             float rightChildDistance = calculateDistanceToAABB3D(inverseRayDirection, ray.origin, currentDistanceLimit, rightChild.aabbMinAndLeftChild.xyz, rightChild.aabbMaxAndRightChild.xyz);
 //          float rightChildDistance = calculateDistanceToAABB3D(inverseRayDirection, ray.origin, currentDistanceLimit, rightChild.aabbMinAndLeftChild.xyz, rightChild.aabbMaxAndRightChild.xyz);
 
-            if (leftChildDistance == MISS_DISTANCE && rightChildDistance == MISS_DISTANCE) continue;
-//          if (leftChildDistance == MISS_DISTANCE && rightChildDistance == MISS_DISTANCE) continue;
+            bool isLeftNearer = leftChildDistance < rightChildDistance;
+//          bool isLeftNearer = leftChildDistance < rightChildDistance;
+            float nearChildDistance = isLeftNearer ? leftChildDistance : rightChildDistance;
+//          float nearChildDistance = isLeftNearer ? leftChildDistance : rightChildDistance;
+            float farChildDistance = isLeftNearer ? rightChildDistance : leftChildDistance;
+//          float farChildDistance = isLeftNearer ? rightChildDistance : leftChildDistance;
+            int nearChildIndex = isLeftNearer ? leftChildIndex : rightChildIndex;
+//          int nearChildIndex = isLeftNearer ? leftChildIndex : rightChildIndex;
+            int farChildIndex = isLeftNearer ? rightChildIndex : leftChildIndex;
+//          int farChildIndex = isLeftNearer ? rightChildIndex : leftChildIndex;
 
-            if (traversalStackPointer <= 30) {
-//          if (traversalStackPointer <= 30) {
-                if (leftChildDistance < rightChildDistance) {
-//              if (leftChildDistance < rightChildDistance) {
-                    if (rightChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = rightChildIndex;
-//                  if (rightChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = rightChildIndex;
-                    if (leftChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = leftChildIndex;
-//                  if (leftChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = leftChildIndex;
-                } else {
-//              } else {
-                    if (leftChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = leftChildIndex;
-//                  if (leftChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = leftChildIndex;
-                    if (rightChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = rightChildIndex;
-//                  if (rightChildDistance < closestHitDistance) traversalStack[traversalStackPointer++] = rightChildIndex;
+            if (nearChildDistance < closestHitDistance) {
+//          if (nearChildDistance < closestHitDistance) {
+                if (farChildDistance < closestHitDistance && traversalStackPointer < 32) {
+//              if (farChildDistance < closestHitDistance && traversalStackPointer < 32) {
+                    traversalStack[traversalStackPointer] = farChildIndex;
+//                  traversalStack[traversalStackPointer] = farChildIndex;
+                    distStack[traversalStackPointer] = farChildDistance;
+//                  distStack[traversalStackPointer] = farChildDistance;
+                    traversalStackPointer++;
+//                  traversalStackPointer++;
                 }
 //              }
+                currentNodeIndex = nearChildIndex;
+//              currentNodeIndex = nearChildIndex;
+            } else {
+//          } else {
+                bool foundNext = false;
+//              bool foundNext = false;
+                while (traversalStackPointer > 0) {
+//              while (traversalStackPointer > 0) {
+                    traversalStackPointer--;
+//                  traversalStackPointer--;
+                    if (distStack[traversalStackPointer] < closestHitDistance) {
+//                  if (distStack[traversalStackPointer] < closestHitDistance) {
+                        currentNodeIndex = traversalStack[traversalStackPointer];
+//                      currentNodeIndex = traversalStack[traversalStackPointer];
+                        foundNext = true;
+//                      foundNext = true;
+                        break;
+//                      break;
+                    }
+//                  }
+                }
+//              }
+                if (!foundNext) break;
+//              if (!foundNext) break;
             }
 //          }
         }
@@ -895,27 +964,39 @@
             closestHitResult.hitSurfaceTexcoord = (1.0 - barycentricU - barycentricV) * texcoord0 + barycentricU * texcoord1 + barycentricV * texcoord2;
 //          closestHitResult.hitSurfaceTexcoord = (1.0 - barycentricU - barycentricV) * texcoord0 + barycentricU * texcoord1 + barycentricV * texcoord2;
 
-            // Interpolate Normals
-//          // Interpolate Normals
+            // Interpolate Normals (guard zero-length cancellation against NaN)
+//          // Interpolate Normals (guard zero-length cancellation against NaN)
             float3 normal0 = vertices[vertexBaseIndex + 0].normalAndTexcoordV.xyz;
 //          float3 normal0 = vertices[vertexBaseIndex + 0].normalAndTexcoordV.xyz;
             float3 normal1 = vertices[vertexBaseIndex + 1].normalAndTexcoordV.xyz;
 //          float3 normal1 = vertices[vertexBaseIndex + 1].normalAndTexcoordV.xyz;
             float3 normal2 = vertices[vertexBaseIndex + 2].normalAndTexcoordV.xyz;
 //          float3 normal2 = vertices[vertexBaseIndex + 2].normalAndTexcoordV.xyz;
-            closestHitResult.hitSurfaceNormal = normalize((1.0 - barycentricU - barycentricV) * normal0 + barycentricU * normal1 + barycentricV * normal2);
-//          closestHitResult.hitSurfaceNormal = normalize((1.0 - barycentricU - barycentricV) * normal0 + barycentricU * normal1 + barycentricV * normal2);
+            float3 interpolatedNormal = (1.0 - barycentricU - barycentricV) * normal0 + barycentricU * normal1 + barycentricV * normal2;
+//          float3 interpolatedNormal = (1.0 - barycentricU - barycentricV) * normal0 + barycentricU * normal1 + barycentricV * normal2;
+            float interpolatedNormalLenSq = dot(interpolatedNormal, interpolatedNormal);
+//          float interpolatedNormalLenSq = dot(interpolatedNormal, interpolatedNormal);
+            if (interpolatedNormalLenSq > 1.0e-12) {
+//          if (interpolatedNormalLenSq > 1.0e-12) {
+                closestHitResult.hitSurfaceNormal = interpolatedNormal * rsqrt(interpolatedNormalLenSq);
+//              closestHitResult.hitSurfaceNormal = interpolatedNormal * rsqrt(interpolatedNormalLenSq);
+            }
+//          }
 
-            // Interpolate Tangents
-//          // Interpolate Tangents
+            // Interpolate Tangents (guard zero-length cancellation against NaN)
+//          // Interpolate Tangents (guard zero-length cancellation against NaN)
             float3 tangent0 = vertices[vertexBaseIndex + 0].tangentAndMaterialIndex.xyz;
 //          float3 tangent0 = vertices[vertexBaseIndex + 0].tangentAndMaterialIndex.xyz;
             float3 tangent1 = vertices[vertexBaseIndex + 1].tangentAndMaterialIndex.xyz;
 //          float3 tangent1 = vertices[vertexBaseIndex + 1].tangentAndMaterialIndex.xyz;
             float3 tangent2 = vertices[vertexBaseIndex + 2].tangentAndMaterialIndex.xyz;
 //          float3 tangent2 = vertices[vertexBaseIndex + 2].tangentAndMaterialIndex.xyz;
-            closestHitResult.hitSurfaceTangent = normalize((1.0 - barycentricU - barycentricV) * tangent0 + barycentricU * tangent1 + barycentricV * tangent2);
-//          closestHitResult.hitSurfaceTangent = normalize((1.0 - barycentricU - barycentricV) * tangent0 + barycentricU * tangent1 + barycentricV * tangent2);
+            float3 interpolatedTangent = (1.0 - barycentricU - barycentricV) * tangent0 + barycentricU * tangent1 + barycentricV * tangent2;
+//          float3 interpolatedTangent = (1.0 - barycentricU - barycentricV) * tangent0 + barycentricU * tangent1 + barycentricV * tangent2;
+            float interpolatedTangentLenSq = dot(interpolatedTangent, interpolatedTangent);
+//          float interpolatedTangentLenSq = dot(interpolatedTangent, interpolatedTangent);
+            closestHitResult.hitSurfaceTangent = (interpolatedTangentLenSq > 1.0e-12) ? (interpolatedTangent * rsqrt(interpolatedTangentLenSq)) : float3(1.0, 0.0, 0.0);
+//          closestHitResult.hitSurfaceTangent = (interpolatedTangentLenSq > 1.0e-12) ? (interpolatedTangent * rsqrt(interpolatedTangentLenSq)) : float3(1.0, 0.0, 0.0);
         }
 //      }
 
@@ -1197,8 +1278,8 @@
 
         // Texture Sampling (using textureLod for Compute Shader safety)
 //      // Texture Sampling (using textureLod for Compute Shader safety)
-        float textureLodLevel = max(0.0, log2(hitResult.hitDistance * 0.1));
-//      float textureLodLevel = max(0.0, log2(hitResult.hitDistance * 0.1));
+        float textureLodLevel = max(0.0, log2(max(hitResult.hitDistance * 0.1, 1.0e-6)));
+//      float textureLodLevel = max(0.0, log2(max(hitResult.hitDistance * 0.1, 1.0e-6)));
         float2 scaledTexcoord = hitResult.hitSurfaceTexcoord * material.uvScale;
 //      float2 scaledTexcoord = hitResult.hitSurfaceTexcoord * material.uvScale;
 
@@ -1502,6 +1583,12 @@
 
                 float branchProbability = (1.0 - specularSelectionProbability) * material.transmission;
 //              float branchProbability = (1.0 - specularSelectionProbability) * material.transmission;
+                // Include material.transmission * (1.0 - metallic) in the BSDF numerator so partial
+//              // Include material.transmission * (1.0 - metallic) in the BSDF numerator so partial
+                // transmission conserves energy without 1/transmission firefly spikes; TIR complements Path A's F with (1 - F).
+//              // transmission conserves energy without 1/transmission firefly spikes; TIR complements Path A's F with (1 - F).
+                float transmissionWeight = material.transmission * (1.0 - metallic) / max(branchProbability, EPSILON_MATH);
+//              float transmissionWeight = material.transmission * (1.0 - metallic) / max(branchProbability, EPSILON_MATH);
 
                 if (sinTransmittedAngleSquared <= 1.0) {
 //              if (sinTransmittedAngleSquared <= 1.0) {
@@ -1519,8 +1606,8 @@
 //                  float geometrySmithLight = normalDotLightMicro / (normalDotLightMicro * (1.0 - smithGeometryK) + smithGeometryK);
                     float microfacetWeight = (geometrySmithView * geometrySmithLight) * cosIncidentAngleMicro / (normalDotViewMicro * normalDotHalfMicro);
 //                  float microfacetWeight = (geometrySmithView * geometrySmithLight) * cosIncidentAngleMicro / (normalDotViewMicro * normalDotHalfMicro);
-                    outAttenuation = (float3(1.0) - microfacetFresnel) * albedo * microfacetWeight / max(branchProbability, EPSILON_MATH);
-//                  outAttenuation = (float3(1.0) - microfacetFresnel) * albedo * microfacetWeight / max(branchProbability, EPSILON_MATH);
+                    outAttenuation = (float3(1.0) - microfacetFresnel) * albedo * (microfacetWeight * transmissionWeight);
+//                  outAttenuation = (float3(1.0) - microfacetFresnel) * albedo * (microfacetWeight * transmissionWeight);
                 } else {
 //              } else {
                     outScatteredDirection = reflectedDirection;
@@ -1531,8 +1618,8 @@
 //                  float geometrySmithLight = normalDotLightMicro / (normalDotLightMicro * (1.0 - smithGeometryK) + smithGeometryK);
                     float microfacetWeight = (geometrySmithView * geometrySmithLight) * cosIncidentAngleMicro / (normalDotViewMicro * normalDotHalfMicro);
 //                  float microfacetWeight = (geometrySmithView * geometrySmithLight) * cosIncidentAngleMicro / (normalDotViewMicro * normalDotHalfMicro);
-                    outAttenuation = float3(microfacetWeight) / max(branchProbability, EPSILON_MATH);
-//                  outAttenuation = float3(microfacetWeight) / max(branchProbability, EPSILON_MATH);
+                    outAttenuation = (float3(1.0) - microfacetFresnel) * (microfacetWeight * transmissionWeight);
+//                  outAttenuation = (float3(1.0) - microfacetFresnel) * (microfacetWeight * transmissionWeight);
                 }
 //              }
                 outIsDelta = true; // No NEE for transmission
@@ -1775,10 +1862,6 @@
 //              // Hybrid Start: Fetch base surface properties from G-Buffer to avoid first-hit traversal overhead
                 float4 sampleGlobalPosition = textureGeometryGlobalPosition.Load(int3(pixelCoordinates, 0));
 //              float4 sampleGlobalPosition = textureGeometryGlobalPosition.Load(int3(pixelCoordinates, 0));
-                float4 sampleGlobalNormal = textureGeometryGlobalNormal.Load(int3(pixelCoordinates, 0));
-//              float4 sampleGlobalNormal = textureGeometryGlobalNormal.Load(int3(pixelCoordinates, 0));
-                float4 sampleGlobalTangent = textureGeometryGlobalTangent.Load(int3(pixelCoordinates, 0));
-//              float4 sampleGlobalTangent = textureGeometryGlobalTangent.Load(int3(pixelCoordinates, 0));
 
                 if (sampleGlobalPosition.w == 0.0) {
 //              if (sampleGlobalPosition.w == 0.0) {
@@ -1786,12 +1869,20 @@
 //                  rayHitResult.hitTriangleIndex = -1;
                 } else {
 //              } else {
+                    float4 sampleGlobalNormal = textureGeometryGlobalNormal.Load(int3(pixelCoordinates, 0));
+//                  float4 sampleGlobalNormal = textureGeometryGlobalNormal.Load(int3(pixelCoordinates, 0));
+                    float4 sampleGlobalTangent = textureGeometryGlobalTangent.Load(int3(pixelCoordinates, 0));
+//                  float4 sampleGlobalTangent = textureGeometryGlobalTangent.Load(int3(pixelCoordinates, 0));
                     hitPoint = sampleGlobalPosition.xyz;
 //                  hitPoint = sampleGlobalPosition.xyz;
-                    rayHitResult.hitSurfaceNormal = normalize(sampleGlobalNormal.xyz);
-//                  rayHitResult.hitSurfaceNormal = normalize(sampleGlobalNormal.xyz);
-                    rayHitResult.hitSurfaceTangent = normalize(sampleGlobalTangent.xyz);
-//                  rayHitResult.hitSurfaceTangent = normalize(sampleGlobalTangent.xyz);
+                    float normalLenSq = dot(sampleGlobalNormal.xyz, sampleGlobalNormal.xyz);
+//                  float normalLenSq = dot(sampleGlobalNormal.xyz, sampleGlobalNormal.xyz);
+                    rayHitResult.hitSurfaceNormal = (normalLenSq > 1.0e-12) ? (sampleGlobalNormal.xyz * rsqrt(normalLenSq)) : float3(0.0, 1.0, 0.0);
+//                  rayHitResult.hitSurfaceNormal = (normalLenSq > 1.0e-12) ? (sampleGlobalNormal.xyz * rsqrt(normalLenSq)) : float3(0.0, 1.0, 0.0);
+                    float tangentLenSq = dot(sampleGlobalTangent.xyz, sampleGlobalTangent.xyz);
+//                  float tangentLenSq = dot(sampleGlobalTangent.xyz, sampleGlobalTangent.xyz);
+                    rayHitResult.hitSurfaceTangent = (tangentLenSq > 1.0e-12) ? (sampleGlobalTangent.xyz * rsqrt(tangentLenSq)) : float3(1.0, 0.0, 0.0);
+//                  rayHitResult.hitSurfaceTangent = (tangentLenSq > 1.0e-12) ? (sampleGlobalTangent.xyz * rsqrt(tangentLenSq)) : float3(1.0, 0.0, 0.0);
                     rayHitResult.hitSurfaceTexcoord = float2(sampleGlobalNormal.w, sampleGlobalTangent.w);
 //                  rayHitResult.hitSurfaceTexcoord = float2(sampleGlobalNormal.w, sampleGlobalTangent.w);
                     rayHitResult.isFrontFaceHit = dot(currentRay.direction, rayHitResult.hitSurfaceNormal) < 0.0;
@@ -1957,8 +2048,16 @@
 //                          float misWeightNee = (sumOfSquaredPdfs > 0.0) ? (lightPdfSolidAngle * lightPdfSolidAngle) / sumOfSquaredPdfs : 0.0;
                             float3 directLight = uPointLights[selectedLightIndex].color * phaseValue * shadowTransmittance * misWeightNee / max(lightPdfSolidAngle, NEE_PDF_EPSILON);
 //                          float3 directLight = uPointLights[selectedLightIndex].color * phaseValue * shadowTransmittance * misWeightNee / max(lightPdfSolidAngle, NEE_PDF_EPSILON);
-                            directLight = min(directLight, float3(NEE_DIRECT_LIGHT_CLAMP));
-//                          directLight = min(directLight, float3(NEE_DIRECT_LIGHT_CLAMP));
+                            if (any(isnan(directLight)) || any(isinf(directLight))) {
+//                          if (any(isnan(directLight)) || any(isinf(directLight))) {
+                                directLight = float3(0.0);
+//                              directLight = float3(0.0);
+                            } else {
+//                          } else {
+                                directLight = clamp(directLight, float3(0.0), float3(NEE_DIRECT_LIGHT_CLAMP));
+//                              directLight = clamp(directLight, float3(0.0), float3(NEE_DIRECT_LIGHT_CLAMP));
+                            }
+//                          }
                             accumulatedColor += attenuation * mediumAlbedo * directLight;
 //                          accumulatedColor += attenuation * mediumAlbedo * directLight;
                         }
@@ -2022,8 +2121,14 @@
 //              } else {
                     float3 lightHitNormal = normalize((currentRay.origin + currentRay.direction * lightHit.distanceToHit) - uPointLights[lightHit.lightIndex].position);
 //                  float3 lightHitNormal = normalize((currentRay.origin + currentRay.direction * lightHit.distanceToHit) - uPointLights[lightHit.lightIndex].position);
-                    float cosLightAngle = max(0.0, dot(lightHitNormal, -currentRay.direction));
-//                  float cosLightAngle = max(0.0, dot(lightHitNormal, -currentRay.direction));
+                    float cosLightAngle = dot(lightHitNormal, -currentRay.direction);
+//                  float cosLightAngle = dot(lightHitNormal, -currentRay.direction);
+                    if (cosLightAngle <= 0.0) {
+//                  if (cosLightAngle <= 0.0) {
+                        break;
+//                      break;
+                    }
+//                  }
                     float lightRadius = uPointLights[lightHit.lightIndex].radius;
 //                  float lightRadius = uPointLights[lightHit.lightIndex].radius;
                     float lightPdf = uPointLights[lightHit.lightIndex].pdf;
@@ -2032,32 +2137,31 @@
 //                  // NEE samples only the hemisphere facing the shading point, so the light area is 2*PI*r*r
                     float lightSurfaceArea = 2.0 * PI * lightRadius * lightRadius;
 //                  float lightSurfaceArea = 2.0 * PI * lightRadius * lightRadius;
-                    float pdfLightArea = lightPdf / lightSurfaceArea;
-//                  float pdfLightArea = lightPdf / lightSurfaceArea;
-
-                    float lightPdfSolidAngle = 0.0;
-//                  float lightPdfSolidAngle = 0.0;
-                    if (cosLightAngle > 0.0) {
-//                  if (cosLightAngle > 0.0) {
-                        lightPdfSolidAngle = (pdfLightArea * lightHit.distanceToHit * lightHit.distanceToHit) / max(cosLightAngle, 1.0e-5);
-//                      lightPdfSolidAngle = (pdfLightArea * lightHit.distanceToHit * lightHit.distanceToHit) / max(cosLightAngle, 1.0e-5);
-                    }
-//                  }
+                    float pdfLightArea = lightPdf / max(lightSurfaceArea, 1.0e-5);
+//                  float pdfLightArea = lightPdf / max(lightSurfaceArea, 1.0e-5);
+                    float clampedLightHitDistance = max(lightHit.distanceToHit, lightRadius + 0.05);
+//                  float clampedLightHitDistance = max(lightHit.distanceToHit, lightRadius + 0.05);
+                    float lightPdfSolidAngle = (pdfLightArea * clampedLightHitDistance * clampedLightHitDistance) / max(cosLightAngle, 1.0e-5);
+//                  float lightPdfSolidAngle = (pdfLightArea * clampedLightHitDistance * clampedLightHitDistance) / max(cosLightAngle, 1.0e-5);
 
                     float misWeightBrdf = 1.0;
 //                  float misWeightBrdf = 1.0;
                     if (lightPdfSolidAngle > 0.0) {
 //                  if (lightPdfSolidAngle > 0.0) {
-                        // Replaced the Balance Heuristic with the robust Power Heuristic for calculating misWeightBrdf
-//                      // Replaced the Balance Heuristic with the robust Power Heuristic for calculating misWeightBrdf
-                        float sumOfSquaredPdfs = lastBrdfPdfSolidAngle * lastBrdfPdfSolidAngle + lightPdfSolidAngle * lightPdfSolidAngle;
-//                      float sumOfSquaredPdfs = lastBrdfPdfSolidAngle * lastBrdfPdfSolidAngle + lightPdfSolidAngle * lightPdfSolidAngle;
+                        // Scale by max PDF before squaring so large specular/light PDFs never overflow fp32.
+//                      // Scale by max PDF before squaring so large specular/light PDFs never overflow fp32.
+                        float maxPdf = max(lastBrdfPdfSolidAngle, lightPdfSolidAngle);
+//                      float maxPdf = max(lastBrdfPdfSolidAngle, lightPdfSolidAngle);
                         misWeightBrdf = 0.0;
 //                      misWeightBrdf = 0.0;
-                        if (sumOfSquaredPdfs > 0.0) {
-//                      if (sumOfSquaredPdfs > 0.0) {
-                            misWeightBrdf = (lastBrdfPdfSolidAngle * lastBrdfPdfSolidAngle) / sumOfSquaredPdfs;
-//                          misWeightBrdf = (lastBrdfPdfSolidAngle * lastBrdfPdfSolidAngle) / sumOfSquaredPdfs;
+                        if (maxPdf > 0.0) {
+//                      if (maxPdf > 0.0) {
+                            float scaledBrdfPdf = lastBrdfPdfSolidAngle / maxPdf;
+//                          float scaledBrdfPdf = lastBrdfPdfSolidAngle / maxPdf;
+                            float scaledLightPdf = lightPdfSolidAngle / maxPdf;
+//                          float scaledLightPdf = lightPdfSolidAngle / maxPdf;
+                            misWeightBrdf = (scaledBrdfPdf * scaledBrdfPdf) / (scaledBrdfPdf * scaledBrdfPdf + scaledLightPdf * scaledLightPdf);
+//                          misWeightBrdf = (scaledBrdfPdf * scaledBrdfPdf) / (scaledBrdfPdf * scaledBrdfPdf + scaledLightPdf * scaledLightPdf);
                         }
 //                      }
                     }
@@ -2146,6 +2250,109 @@
             }
 //          }
 
+            // Early Neural Radiance Cache termination: on cacheable secondary bounces, resolve only emission and
+//          // Early Neural Radiance Cache termination: on cacheable secondary bounces, resolve only emission and
+            // un-annealed ORM so NRC matches nrc_gather_cs.slang's exact cacheability predicate and avoids wasted
+//          // un-annealed ORM so NRC matches nrc_gather_cs.slang's exact cacheability predicate and avoids wasted
+            // normal mapping, TBN orthonormalization, and Principled BSDF sampling before breaking out of the path.
+//          // normal mapping, TBN orthonormalization, and Principled BSDF sampling before breaking out of the path.
+            if (depth >= 1 && (uNRCEnabled != 0) && diffuseBounceCount >= 1) {
+//          if (depth >= 1 && (uNRCEnabled != 0) && diffuseBounceCount >= 1) {
+                float nrcLod = max(0.0, log2(max(rayHitResult.hitDistance * 0.1, 1.0e-6)));
+//              float nrcLod = max(0.0, log2(max(rayHitResult.hitDistance * 0.1, 1.0e-6)));
+                float2 nrcScaledUv = rayHitResult.hitSurfaceTexcoord * material.uvScale;
+//              float2 nrcScaledUv = rayHitResult.hitSurfaceTexcoord * material.uvScale;
+                if (material.emissive > 0.0) {
+//              if (material.emissive > 0.0) {
+                    float3 nrcEmission;
+//                  float3 nrcEmission;
+                    if (material.textureIndexEmissive > -0.5) {
+//                  if (material.textureIndexEmissive > -0.5) {
+                        nrcEmission = material.emissive * pow(uSceneTextureArray.SampleLevel(float3(nrcScaledUv, material.textureIndexEmissive), nrcLod).rgb, float3(2.2));
+//                      nrcEmission = material.emissive * pow(uSceneTextureArray.SampleLevel(float3(nrcScaledUv, material.textureIndexEmissive), nrcLod).rgb, float3(2.2));
+                    } else {
+//                  } else {
+                        float3 nrcEmitAlbedo = material.albedo.rgb;
+//                      float3 nrcEmitAlbedo = material.albedo.rgb;
+                        if (material.textureIndexAlbedo > -0.5) {
+//                      if (material.textureIndexAlbedo > -0.5) {
+                            nrcEmitAlbedo *= pow(uSceneTextureArray.SampleLevel(float3(nrcScaledUv, material.textureIndexAlbedo), nrcLod).rgb, float3(2.2));
+//                          nrcEmitAlbedo *= pow(uSceneTextureArray.SampleLevel(float3(nrcScaledUv, material.textureIndexAlbedo), nrcLod).rgb, float3(2.2));
+                        }
+//                      }
+                        nrcEmission = material.emissive * nrcEmitAlbedo;
+//                      nrcEmission = material.emissive * nrcEmitAlbedo;
+                    }
+//                  }
+                    if (nrcEmission.r > 0.0 || nrcEmission.g > 0.0 || nrcEmission.b > 0.0) {
+//                  if (nrcEmission.r > 0.0 || nrcEmission.g > 0.0 || nrcEmission.b > 0.0) {
+                        accumulatedColor += attenuation * nrcEmission;
+//                      accumulatedColor += attenuation * nrcEmission;
+                        break;
+//                      break;
+                    }
+//                  }
+                }
+//              }
+                float nrcRoughness = material.roughness;
+//              float nrcRoughness = material.roughness;
+                float nrcMetallic = material.metallic;
+//              float nrcMetallic = material.metallic;
+                float nrcTransmission = material.transmission;
+//              float nrcTransmission = material.transmission;
+                float nrcOrmLayer = -10.0;
+//              float nrcOrmLayer = -10.0;
+                float4 nrcOrm = float4(0.0);
+//              float4 nrcOrm = float4(0.0);
+                if (material.textureIndexRoughness > -0.5) {
+//              if (material.textureIndexRoughness > -0.5) {
+                    nrcOrmLayer = material.textureIndexRoughness;
+//                  nrcOrmLayer = material.textureIndexRoughness;
+                    nrcOrm = uSceneTextureArray.SampleLevel(float3(nrcScaledUv, nrcOrmLayer), nrcLod);
+//                  nrcOrm = uSceneTextureArray.SampleLevel(float3(nrcScaledUv, nrcOrmLayer), nrcLod);
+                    nrcRoughness = nrcOrm.r;
+//                  nrcRoughness = nrcOrm.r;
+                }
+//              }
+                if (material.textureIndexMetallic > -0.5) {
+//              if (material.textureIndexMetallic > -0.5) {
+                    if (abs(material.textureIndexMetallic - nrcOrmLayer) >= 0.25) {
+//                  if (abs(material.textureIndexMetallic - nrcOrmLayer) >= 0.25) {
+                        nrcOrmLayer = material.textureIndexMetallic;
+//                      nrcOrmLayer = material.textureIndexMetallic;
+                        nrcOrm = uSceneTextureArray.SampleLevel(float3(nrcScaledUv, nrcOrmLayer), nrcLod);
+//                      nrcOrm = uSceneTextureArray.SampleLevel(float3(nrcScaledUv, nrcOrmLayer), nrcLod);
+                    }
+//                  }
+                    nrcMetallic = nrcOrm.g;
+//                  nrcMetallic = nrcOrm.g;
+                }
+//              }
+                if (material.textureIndexTransmission > -0.5) {
+//              if (material.textureIndexTransmission > -0.5) {
+                    float nrcTransTex = (abs(material.textureIndexTransmission - nrcOrmLayer) < 0.25)
+//                  float nrcTransTex = (abs(material.textureIndexTransmission - nrcOrmLayer) < 0.25)
+                        ? nrcOrm.b
+//                      ? nrcOrm.b
+                        : uSceneTextureArray.SampleLevel(float3(nrcScaledUv, material.textureIndexTransmission), nrcLod).b;
+//                      : uSceneTextureArray.SampleLevel(float3(nrcScaledUv, material.textureIndexTransmission), nrcLod).b;
+                    nrcTransmission *= nrcTransTex;
+//                  nrcTransmission *= nrcTransTex;
+                }
+//              }
+                nrcRoughness = max(nrcRoughness, MIN_ROUGHNESS);
+//              nrcRoughness = max(nrcRoughness, MIN_ROUGHNESS);
+                if (nrcMetallic < 0.99 && nrcTransmission < 0.01 && nrcRoughness >= 0.05) {
+//              if (nrcMetallic < 0.99 && nrcTransmission < 0.01 && nrcRoughness >= 0.05) {
+                    accumulatedColor += attenuation * evaluateNeuralRadianceCache(hitPoint, rayHitResult.hitSurfaceNormal);
+//                  accumulatedColor += attenuation * evaluateNeuralRadianceCache(hitPoint, rayHitResult.hitSurfaceNormal);
+                    break;
+//                  break;
+                }
+//              }
+            }
+//          }
+
             float3 albedo;
 //          float3 albedo;
             float roughness;
@@ -2191,30 +2398,8 @@
 //          // Spatiotemporal ReSTIR Direct Illumination (ST-ReSTIR DI)
             bool isSpecularDelta = roughness < 0.05 && (metallic > 0.99 || transmission > 0.99);
 //          bool isSpecularDelta = roughness < 0.05 && (metallic > 0.99 || transmission > 0.99);
-            // The Neural Radiance Cache regresses total outgoing radiance, direct illumination included.
-//          // The Neural Radiance Cache regresses total outgoing radiance, direct illumination included.
-            // Deciding here -- before Next Event Estimation runs -- whether the cache will terminate the
-//          // Deciding here -- before Next Event Estimation runs -- whether the cache will terminate the
-            // path lets NEE be suppressed at that same vertex. Experiment001 runs both and counts the
-//          // path lets NEE be suppressed at that same vertex. Experiment001 runs both and counts the
-            // vertex's direct lighting twice; that error is louder here because the spurious base_color
-//          // vertex's direct lighting twice; that error is louder here because the spurious base_color
-            // that used to damp its cache term has (correctly) been removed.
-//          // that used to damp its cache term has (correctly) been removed.
-            //
-//          //
-            // The predicate deliberately depends only on pre-scatter state. Gating NEE on one condition
-//          // The predicate deliberately depends only on pre-scatter state. Gating NEE on one condition
-            // and the cache read on another would risk dropping the vertex's direct light entirely
-//          // and the cache read on another would risk dropping the vertex's direct light entirely
-            // instead of double counting it, so both now consult this single flag.
-//          // instead of double counting it, so both now consult this single flag.
-            bool nrcTerminatesPath = (uNRCEnabled != 0) && diffuseBounceCount >= 1 && !isSpecularDelta
-//          bool nrcTerminatesPath = (uNRCEnabled != 0) && diffuseBounceCount >= 1 && !isSpecularDelta
-                                  && metallic < 0.99 && transmission < 0.01 && roughness >= 0.05;
-//                                && metallic < 0.99 && transmission < 0.01 && roughness >= 0.05;
-            bool skipNEE = isSpecularDelta || nrcTerminatesPath;
-//          bool skipNEE = isSpecularDelta || nrcTerminatesPath;
+            bool skipNEE = isSpecularDelta;
+//          bool skipNEE = isSpecularDelta;
             // Run ReSTIR DI on all non-delta opaque primary surfaces (including glossy/rough metals),
 //          // Run ReSTIR DI on all non-delta opaque primary surfaces (including glossy/rough metals),
             // paired with complementary Power-Heuristic BSDF MIS at bounce 1.
@@ -2264,8 +2449,16 @@
 //                          float3 directLight = unshadowedIntegrand * finalContributionWeight;
                             directLight *= estimateMediumTransmittance<ShadingRandom>(hitPoint, lightDirection, distanceToLight);
 //                          directLight *= estimateMediumTransmittance<ShadingRandom>(hitPoint, lightDirection, distanceToLight);
-                            directLight = min(directLight, float3(NEE_DIRECT_LIGHT_CLAMP));
-//                          directLight = min(directLight, float3(NEE_DIRECT_LIGHT_CLAMP));
+                            if (any(isnan(directLight)) || any(isinf(directLight))) {
+//                          if (any(isnan(directLight)) || any(isinf(directLight))) {
+                                directLight = float3(0.0);
+//                              directLight = float3(0.0);
+                            } else {
+//                          } else {
+                                directLight = clamp(directLight, float3(0.0), float3(NEE_DIRECT_LIGHT_CLAMP));
+//                              directLight = clamp(directLight, float3(0.0), float3(NEE_DIRECT_LIGHT_CLAMP));
+                            }
+//                          }
                             accumulatedColor += attenuation * directLight;
 //                          accumulatedColor += attenuation * directLight;
                             bounceDirectRadiance += directLight;
@@ -2391,16 +2584,20 @@
                         float3 bsdfValue = evalPrincipledBSDFAndPDF(currentRay.direction, shadowRayDirection, shadingNormal, albedo, roughness, metallic, transmission, brdfPdfSolidAngle);
 //                      float3 bsdfValue = evalPrincipledBSDFAndPDF(currentRay.direction, shadowRayDirection, shadingNormal, albedo, roughness, metallic, transmission, brdfPdfSolidAngle);
 
-                        // Replaced the Balance Heuristic with the robust Power Heuristic for calculating misWeightNee
-//                      // Replaced the Balance Heuristic with the robust Power Heuristic for calculating misWeightNee
-                        float sumOfSquaredPdfs = lightPdfSolidAngle * lightPdfSolidAngle + brdfPdfSolidAngle * brdfPdfSolidAngle;
-//                      float sumOfSquaredPdfs = lightPdfSolidAngle * lightPdfSolidAngle + brdfPdfSolidAngle * brdfPdfSolidAngle;
+                        // Scale by max PDF before squaring so large specular/light PDFs never overflow fp32.
+//                      // Scale by max PDF before squaring so large specular/light PDFs never overflow fp32.
+                        float maxPdf = max(lightPdfSolidAngle, brdfPdfSolidAngle);
+//                      float maxPdf = max(lightPdfSolidAngle, brdfPdfSolidAngle);
                         float misWeightNee = 0.0;
 //                      float misWeightNee = 0.0;
-                        if (sumOfSquaredPdfs > 0.0) {
-//                      if (sumOfSquaredPdfs > 0.0) {
-                            misWeightNee = (lightPdfSolidAngle * lightPdfSolidAngle) / sumOfSquaredPdfs;
-//                          misWeightNee = (lightPdfSolidAngle * lightPdfSolidAngle) / sumOfSquaredPdfs;
+                        if (maxPdf > 0.0) {
+//                      if (maxPdf > 0.0) {
+                            float scaledLightPdf = lightPdfSolidAngle / maxPdf;
+//                          float scaledLightPdf = lightPdfSolidAngle / maxPdf;
+                            float scaledBrdfPdf = brdfPdfSolidAngle / maxPdf;
+//                          float scaledBrdfPdf = brdfPdfSolidAngle / maxPdf;
+                            misWeightNee = (scaledLightPdf * scaledLightPdf) / (scaledLightPdf * scaledLightPdf + scaledBrdfPdf * scaledBrdfPdf);
+//                          misWeightNee = (scaledLightPdf * scaledLightPdf) / (scaledLightPdf * scaledLightPdf + scaledBrdfPdf * scaledBrdfPdf);
                         }
 //                      }
 
@@ -2410,10 +2607,18 @@
 //                      float3 directLight = uPointLights[selectedLightIndex].color * bsdfValue * cosSurfaceAngle * misWeightNee / max(lightPdfSolidAngle, NEE_PDF_EPSILON);
                         directLight *= estimateMediumTransmittance<ShadingRandom>(hitPoint, shadowRayDirection, actualDistanceToLight);
 //                      directLight *= estimateMediumTransmittance<ShadingRandom>(hitPoint, shadowRayDirection, actualDistanceToLight);
-                        // Clamp direct light to prevent fireflies from extreme NEE contributions
-//                      // Clamp direct light to prevent fireflies from extreme NEE contributions
-                        directLight = min(directLight, float3(NEE_DIRECT_LIGHT_CLAMP));
-//                      directLight = min(directLight, float3(NEE_DIRECT_LIGHT_CLAMP));
+                        // Sanitize before clamping so NaN/Inf cannot turn into NEE_DIRECT_LIGHT_CLAMP fireflies.
+//                      // Sanitize before clamping so NaN/Inf cannot turn into NEE_DIRECT_LIGHT_CLAMP fireflies.
+                        if (any(isnan(directLight)) || any(isinf(directLight))) {
+//                      if (any(isnan(directLight)) || any(isinf(directLight))) {
+                            directLight = float3(0.0);
+//                          directLight = float3(0.0);
+                        } else {
+//                      } else {
+                            directLight = clamp(directLight, float3(0.0), float3(NEE_DIRECT_LIGHT_CLAMP));
+//                          directLight = clamp(directLight, float3(0.0), float3(NEE_DIRECT_LIGHT_CLAMP));
+                        }
+//                      }
                         accumulatedColor += attenuation * directLight;
 //                      accumulatedColor += attenuation * directLight;
                         bounceDirectRadiance += directLight;
@@ -2425,24 +2630,6 @@
             }
 //          }
 
-            // Neural Radiance Cache: terminate the path and read the remaining indirect illumination out
-//          // Neural Radiance Cache: terminate the path and read the remaining indirect illumination out
-            // of the cache. The network regresses outgoing radiance, so it is added without re-applying
-//          // of the cache. The network regresses outgoing radiance, so it is added without re-applying
-            // the surface albedo. Experiment001 multiplies by base_color here, which double counts the
-//          // the surface albedo. Experiment001 multiplies by base_color here, which double counts the
-            // albedo its own training target already baked in. nrcTerminatesPath was decided before NEE
-//          // albedo its own training target already baked in. nrcTerminatesPath was decided before NEE
-            // so that this vertex's direct lighting is contributed by the cache alone.
-//          // so that this vertex's direct lighting is contributed by the cache alone.
-            if (nrcTerminatesPath) {
-//          if (nrcTerminatesPath) {
-                accumulatedColor += attenuation * evaluateNeuralRadianceCache(hitPoint, rayHitResult.hitSurfaceNormal);
-//              accumulatedColor += attenuation * evaluateNeuralRadianceCache(hitPoint, rayHitResult.hitSurfaceNormal);
-                break;
-//              break;
-            }
-//          }
             if (depth >= 1 && uCacheBlendFactor > 0.0 && !scatterIsDelta) {
 //          if (depth >= 1 && uCacheBlendFactor > 0.0 && !scatterIsDelta) {
                 writeCache(hitPoint, rayHitResult.hitSurfaceNormal, bounceDirectRadiance);
@@ -2476,10 +2663,12 @@
 //          currentRay.direction = scatteredDirection;
             lastBrdfPdfSolidAngle = scatterPdf;
 //          lastBrdfPdfSolidAngle = scatterPdf;
-            lastWasDelta = scatterIsDelta;
-//          lastWasDelta = scatterIsDelta;
-            if (!scatterIsDelta) {
-//          if (!scatterIsDelta) {
+            bool isDeltaBounce = scatterIsDelta || isSpecularDelta;
+//          bool isDeltaBounce = scatterIsDelta || isSpecularDelta;
+            lastWasDelta = isDeltaBounce;
+//          lastWasDelta = isDeltaBounce;
+            if (!isDeltaBounce) {
+//          if (!isDeltaBounce) {
                 diffuseBounceCount++;
 //              diffuseBounceCount++;
             }
@@ -2489,19 +2678,16 @@
         }
 //      }
 
-        accumulatedColor = min(accumulatedColor, float3(ACCUM_CLAMP));
-//      accumulatedColor = min(accumulatedColor, float3(ACCUM_CLAMP));
-
-        // Prevent NaN, Inf, or negative radiance propagation in the accumulated frame buffer
-//      // Prevent NaN, Inf, or negative radiance propagation in the accumulated frame buffer
+        // Prevent NaN, Inf, or negative radiance propagation BEFORE ACCUM_CLAMP so min(NaN, clamp) never turns NaN into white fireflies
+//      // Prevent NaN, Inf, or negative radiance propagation BEFORE ACCUM_CLAMP so min(NaN, clamp) never turns NaN into white fireflies
         if (any(isnan(accumulatedColor)) || any(isinf(accumulatedColor))) {
 //      if (any(isnan(accumulatedColor)) || any(isinf(accumulatedColor))) {
             accumulatedColor = float3(0.0);
 //          accumulatedColor = float3(0.0);
         } else {
 //      } else {
-            accumulatedColor = max(accumulatedColor, float3(0.0));
-//          accumulatedColor = max(accumulatedColor, float3(0.0));
+            accumulatedColor = clamp(accumulatedColor, float3(0.0), float3(ACCUM_CLAMP));
+//          accumulatedColor = clamp(accumulatedColor, float3(0.0), float3(ACCUM_CLAMP));
         }
 //      }
 

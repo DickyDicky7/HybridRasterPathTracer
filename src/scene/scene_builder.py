@@ -201,26 +201,24 @@ class SceneBuilder:
 #           # - aiProcess_PreTransformVertices: bake the scene graph hierarchy into the vertices (simplifies rendering).
             #   This creates a static World Space mesh, which is essential for our simplified LBVH builder (no TLAS/BLAS yet).
 #           #   This creates a static World Space mesh, which is essential for our simplified LBVH builder (no TLAS/BLAS yet).
+            # Avoid aiProcess_FixInfacingNormals (flips thin open glass panes inside-out so G-buffer back-face culling drops them)
+#           # Avoid aiProcess_FixInfacingNormals (flips thin open glass panes inside-out so G-buffer back-face culling drops them)
+            # and skip graph/animation/vertex-cache passes made redundant by aiProcess_PreTransformVertices and our unindexed BVH stream.
+#           # and skip graph/animation/vertex-cache passes made redundant by aiProcess_PreTransformVertices and our unindexed BVH stream.
             with pyassimp.load(filename=path, processing=
 #           with pyassimp.load(filename=path, processing=
                 pyassimp.postprocess.aiProcess_Triangulate |
 #               pyassimp.postprocess.aiProcess_Triangulate |
+                pyassimp.postprocess.aiProcess_SortByPType |
+#               pyassimp.postprocess.aiProcess_SortByPType |
                 pyassimp.postprocess.aiProcess_CalcTangentSpace |
 #               pyassimp.postprocess.aiProcess_CalcTangentSpace |
                 pyassimp.postprocess.aiProcess_GenSmoothNormals |
 #               pyassimp.postprocess.aiProcess_GenSmoothNormals |
                 pyassimp.postprocess.aiProcess_JoinIdenticalVertices |
 #               pyassimp.postprocess.aiProcess_JoinIdenticalVertices |
-                pyassimp.postprocess.aiProcess_FixInfacingNormals |
-#               pyassimp.postprocess.aiProcess_FixInfacingNormals |
                 pyassimp.postprocess.aiProcess_OptimizeMeshes |
 #               pyassimp.postprocess.aiProcess_OptimizeMeshes |
-                pyassimp.postprocess.aiProcess_OptimizeGraph |
-#               pyassimp.postprocess.aiProcess_OptimizeGraph |
-                pyassimp.postprocess.aiProcess_OptimizeAnimations |
-#               pyassimp.postprocess.aiProcess_OptimizeAnimations |
-                pyassimp.postprocess.aiProcess_ImproveCacheLocality |
-#               pyassimp.postprocess.aiProcess_ImproveCacheLocality |
                 pyassimp.postprocess.aiProcess_PreTransformVertices
 #               pyassimp.postprocess.aiProcess_PreTransformVertices
             ) as scene:
@@ -253,12 +251,21 @@ class SceneBuilder:
                             current_material_index = material_indices[0] # Fallback
 #                           current_material_index = material_indices[0] # Fallback
 
+                    # Skip non-triangle point/line submeshes produced by SortByPType or empty meshes
+#                   # Skip non-triangle point/line submeshes produced by SortByPType or empty meshes
+                    faces_array = np.asarray(mesh.faces)
+#                   faces_array = np.asarray(mesh.faces)
+                    if faces_array.ndim != 2 or faces_array.shape[0] == 0 or faces_array.shape[1] != 3:
+#                   if faces_array.ndim != 2 or faces_array.shape[0] == 0 or faces_array.shape[1] != 3:
+                        continue
+#                       continue
+
                     # Flatten the mesh indices for processing
 #                   # Flatten the mesh indices for processing
                     # Assimp might provide indices per face (e.g., list of 3 ints), so we flatten them into a single 1D array
 #                   # Assimp might provide indices per face (e.g., list of 3 ints), so we flatten them into a single 1D array
-                    indices = mesh.faces.flatten() if hasattr(mesh.faces, 'flatten') else np.array(mesh.faces).flatten()
-#                   indices = mesh.faces.flatten() if hasattr(mesh.faces, 'flatten') else np.array(mesh.faces).flatten()
+                    indices = faces_array.reshape(-1)
+#                   indices = faces_array.reshape(-1)
 
                     # Extract Vertices using the flattened indices
 #                   # Extract Vertices using the flattened indices
@@ -771,8 +778,8 @@ class SceneBuilder:
             self.append_transformed_triangles(instance_data_list=self.plane_instance_data, base_triangles=plane_base_triangles, base_normals=plane_base_normals, base_uvs=plane_base_uvs, base_tangents=plane_base_tangents)
 #           self.append_transformed_triangles(instance_data_list=self.plane_instance_data, base_triangles=plane_base_triangles, base_normals=plane_base_normals, base_uvs=plane_base_uvs, base_tangents=plane_base_tangents)
 
-        # Consolidate all scene geometry chunks into single contiguous world-space arrays
-#       # Consolidate all scene geometry chunks into single contiguous world-space arrays
+        # Consolidate all scene geometry chunks into single contiguous world-space arrays, then release chunks immediately to cut peak RAM
+#       # Consolidate all scene geometry chunks into single contiguous world-space arrays, then release chunks immediately to cut peak RAM
         world_triangles: npt.NDArray[np.float32] = np.concatenate(self.scene_triangles, axis=0) if self.scene_triangles else np.zeros((0, 3, 3), dtype=np.float32)
 #       world_triangles: npt.NDArray[np.float32] = np.concatenate(self.scene_triangles, axis=0) if self.scene_triangles else np.zeros((0, 3, 3), dtype=np.float32)
         world_uvs: npt.NDArray[np.float32] = np.concatenate(self.scene_uvs, axis=0) if self.scene_uvs else np.zeros((0, 3, 2), dtype=np.float32)
@@ -783,6 +790,44 @@ class SceneBuilder:
 #       world_tangents: npt.NDArray[np.float32] = np.concatenate(self.scene_tangents, axis=0) if self.scene_tangents else np.zeros((0, 3, 3), dtype=np.float32)
         world_material_indices: npt.NDArray[np.float32] = np.concatenate(self.scene_material_indices, axis=0).astype(dtype=np.float32) if self.scene_material_indices else np.zeros(0, dtype=np.float32)
 #       world_material_indices: npt.NDArray[np.float32] = np.concatenate(self.scene_material_indices, axis=0).astype(dtype=np.float32) if self.scene_material_indices else np.zeros(0, dtype=np.float32)
+        self.scene_triangles.clear()
+#       self.scene_triangles.clear()
+        self.scene_uvs.clear()
+#       self.scene_uvs.clear()
+        self.scene_normals.clear()
+#       self.scene_normals.clear()
+        self.scene_tangents.clear()
+#       self.scene_tangents.clear()
+        self.scene_material_indices.clear()
+#       self.scene_material_indices.clear()
+        self.cube_instance_data.clear()
+#       self.cube_instance_data.clear()
+        self.plane_instance_data.clear()
+#       self.plane_instance_data.clear()
+        # Strip zero-area / degenerate triangles so the BVH never wastes leaves on un-intersectable primitives
+#       # Strip zero-area / degenerate triangles so the BVH never wastes leaves on un-intersectable primitives
+        if len(world_triangles) > 0:
+#       if len(world_triangles) > 0:
+            edge1_vec: npt.NDArray[np.float32] = world_triangles[:, 1, :] - world_triangles[:, 0, :]
+#           edge1_vec: npt.NDArray[np.float32] = world_triangles[:, 1, :] - world_triangles[:, 0, :]
+            edge2_vec: npt.NDArray[np.float32] = world_triangles[:, 2, :] - world_triangles[:, 0, :]
+#           edge2_vec: npt.NDArray[np.float32] = world_triangles[:, 2, :] - world_triangles[:, 0, :]
+            cross_vec: npt.NDArray[np.float32] = np.cross(edge1_vec, edge2_vec)
+#           cross_vec: npt.NDArray[np.float32] = np.cross(edge1_vec, edge2_vec)
+            valid_tri_mask: npt.NDArray[np.bool_] = np.sum(cross_vec * cross_vec, axis=1) > 1.0e-14
+#           valid_tri_mask: npt.NDArray[np.bool_] = np.sum(cross_vec * cross_vec, axis=1) > 1.0e-14
+            if not bool(np.all(valid_tri_mask)):
+#           if not bool(np.all(valid_tri_mask)):
+                world_triangles = np.ascontiguousarray(world_triangles[valid_tri_mask])
+#               world_triangles = np.ascontiguousarray(world_triangles[valid_tri_mask])
+                world_uvs = np.ascontiguousarray(world_uvs[valid_tri_mask])
+#               world_uvs = np.ascontiguousarray(world_uvs[valid_tri_mask])
+                world_normals = np.ascontiguousarray(world_normals[valid_tri_mask])
+#               world_normals = np.ascontiguousarray(world_normals[valid_tri_mask])
+                world_tangents = np.ascontiguousarray(world_tangents[valid_tri_mask])
+#               world_tangents = np.ascontiguousarray(world_tangents[valid_tri_mask])
+                world_material_indices = np.ascontiguousarray(world_material_indices[valid_tri_mask])
+#               world_material_indices = np.ascontiguousarray(world_material_indices[valid_tri_mask])
         num_triangles = len(world_triangles)
 #       num_triangles = len(world_triangles)
 
@@ -914,28 +959,7 @@ class SceneBuilder:
         world_materials: npt.NDArray[np.float32] = np.array(packed_materials, dtype=np.float32) if packed_materials else np.zeros((1, 20), dtype=np.float32)
 #       world_materials: npt.NDArray[np.float32] = np.array(packed_materials, dtype=np.float32) if packed_materials else np.zeros((1, 20), dtype=np.float32)
 
-        # Everything the GPU needs now lives in the returned byte blobs, but the renderer keeps
-#       # Everything the GPU needs now lives in the returned byte blobs, but the renderer keeps
-        # this SceneBuilder alive for the whole run - release the CPU-side geometry chunks
-#       # this SceneBuilder alive for the whole run - release the CPU-side geometry chunks
-        # (tens of MB of numpy arrays on large scenes). build() is single-shot by design:
-#       # (tens of MB of numpy arrays on large scenes). build() is single-shot by design:
-        # calling it again would already double-append the cube/plane batches.
-#       # calling it again would already double-append the cube/plane batches.
-        self.scene_triangles.clear()
-#       self.scene_triangles.clear()
-        self.scene_uvs.clear()
-#       self.scene_uvs.clear()
-        self.scene_normals.clear()
-#       self.scene_normals.clear()
-        self.scene_tangents.clear()
-#       self.scene_tangents.clear()
-        self.scene_material_indices.clear()
-#       self.scene_material_indices.clear()
-        self.cube_instance_data.clear()
-#       self.cube_instance_data.clear()
-        self.plane_instance_data.clear()
-#       self.plane_instance_data.clear()
-
-        return num_triangles, bvh_data, world_vertices.flatten().tobytes(), world_materials.flatten().tobytes()
-#       return num_triangles, bvh_data, world_vertices.flatten().tobytes(), world_materials.flatten().tobytes()
+        # Both arrays are already C-contiguous, so .tobytes() avoids the redundant .flatten() full-buffer copies.
+#       # Both arrays are already C-contiguous, so .tobytes() avoids the redundant .flatten() full-buffer copies.
+        return num_triangles, bvh_data, world_vertices.tobytes(), world_materials.tobytes()
+#       return num_triangles, bvh_data, world_vertices.tobytes(), world_materials.tobytes()

@@ -2,8 +2,8 @@
 //  // rgba16f matches the f2 post-processing ping-pong pair (LDR data - no visible precision loss)
     [format("rgba16f")] WTexture2D<float4> textureOutput;
 //  [format("rgba16f")] WTexture2D<float4> textureOutput;
-    Texture2D<float4> textureInput;
-//  Texture2D<float4> textureInput;
+    Sampler2D<float4> textureInput;
+//  Sampler2D<float4> textureInput;
 
     // Aberration Strength: Controls the fractional displacement applied to the red and blue color channels across the lens. This simulates the optical dispersion of physical camera lenses, where light of differing wavelengths refracts at slightly different angles.
 //  // Aberration Strength: Controls the fractional displacement applied to the red and blue color channels across the lens. This simulates the optical dispersion of physical camera lenses, where light of differing wavelengths refracts at slightly different angles.
@@ -18,35 +18,6 @@
 //  static const float RADIAL_DISTORTION_SCALE = 4.0;
     static const int SPECTRAL_SAMPLE_COUNT = 8;
 //  static const int SPECTRAL_SAMPLE_COUNT = 8;
-
-    // Bilinear Texel Gather: The input is bound as a texture without a sampler, read through integer texel loads, so fractional sample positions must be resolved manually by fetching the four surrounding texels and blending them along both axes. This upgrades the previous nearest-neighbour integer reads to sub-pixel-accurate fetches, eliminating the stair-step aliasing that would otherwise crawl along the chromatic fringes.
-//  // Bilinear Texel Gather: The input is bound as a texture without a sampler, read through integer texel loads, so fractional sample positions must be resolved manually by fetching the four surrounding texels and blending them along both axes. This upgrades the previous nearest-neighbour integer reads to sub-pixel-accurate fetches, eliminating the stair-step aliasing that would otherwise crawl along the chromatic fringes.
-    float3 sampleInputBilinear(float2 samplePosition, int2 imageSizeInTexels) {
-//  float3 sampleInputBilinear(float2 samplePosition, int2 imageSizeInTexels) {
-        float2 continuousTexel = samplePosition - 0.5;
-//      float2 continuousTexel = samplePosition - 0.5;
-        float2 texelFraction = frac(continuousTexel);
-//      float2 texelFraction = frac(continuousTexel);
-        int2 baseTexel = int2(floor(continuousTexel));
-//      int2 baseTexel = int2(floor(continuousTexel));
-
-        int2 texelTopLeft     = clamp(baseTexel,                int2(0), imageSizeInTexels - int2(1));
-//      int2 texelTopLeft     = clamp(baseTexel,                int2(0), imageSizeInTexels - int2(1));
-        int2 texelTopRight    = clamp(baseTexel + int2(1, 0),  int2(0), imageSizeInTexels - int2(1));
-//      int2 texelTopRight    = clamp(baseTexel + int2(1, 0),  int2(0), imageSizeInTexels - int2(1));
-        int2 texelBottomLeft  = clamp(baseTexel + int2(0, 1),  int2(0), imageSizeInTexels - int2(1));
-//      int2 texelBottomLeft  = clamp(baseTexel + int2(0, 1),  int2(0), imageSizeInTexels - int2(1));
-        int2 texelBottomRight = clamp(baseTexel + int2(1, 1),  int2(0), imageSizeInTexels - int2(1));
-//      int2 texelBottomRight = clamp(baseTexel + int2(1, 1),  int2(0), imageSizeInTexels - int2(1));
-
-        float3 topRowColor    = lerp(textureInput.Load(int3(texelTopLeft, 0)).rgb,    textureInput.Load(int3(texelTopRight, 0)).rgb,    texelFraction.x);
-//      float3 topRowColor    = lerp(textureInput.Load(int3(texelTopLeft, 0)).rgb,    textureInput.Load(int3(texelTopRight, 0)).rgb,    texelFraction.x);
-        float3 bottomRowColor = lerp(textureInput.Load(int3(texelBottomLeft, 0)).rgb, textureInput.Load(int3(texelBottomRight, 0)).rgb, texelFraction.x);
-//      float3 bottomRowColor = lerp(textureInput.Load(int3(texelBottomLeft, 0)).rgb, textureInput.Load(int3(texelBottomRight, 0)).rgb, texelFraction.x);
-        return lerp(topRowColor, bottomRowColor, texelFraction.y);
-//      return lerp(topRowColor, bottomRowColor, texelFraction.y);
-    }
-//  }
 
     [shader("compute")]
 //  [shader("compute")]
@@ -72,6 +43,14 @@
 
         float2 centerUv = (float2(destinationPixelCoord) + 0.5) / float2(outputImageSize);
 //      float2 centerUv = (float2(destinationPixelCoord) + 0.5) / float2(outputImageSize);
+        if (abs(uAberrationStrength) < 1.0e-6) {
+//      if (abs(uAberrationStrength) < 1.0e-6) {
+            textureOutput.Store(destinationPixelCoord, float4(textureInput.SampleLevel(centerUv, 0.0).rgb, 1.0));
+//          textureOutput.Store(destinationPixelCoord, float4(textureInput.SampleLevel(centerUv, 0.0).rgb, 1.0));
+            return;
+//          return;
+        }
+//      }
         float2 directionFromCenter = centerUv - 0.5;
 //      float2 directionFromCenter = centerUv - 0.5;
 
@@ -80,8 +59,8 @@
         float2 radialAberrationOffset = directionFromCenter * dot(directionFromCenter, directionFromCenter) * uAberrationStrength * RADIAL_DISTORTION_SCALE;
 //      float2 radialAberrationOffset = directionFromCenter * dot(directionFromCenter, directionFromCenter) * uAberrationStrength * RADIAL_DISTORTION_SCALE;
 
-        // Spectral Multi-Tap Integration: Replaces the basic per-channel sample shift with a continuous fractional integration loop across the spectrum. Blending adjacent shifted samples generates an organically smoothed color fringe, preventing the hard-edged stepping artifacts of a single discrete shift.
-//      // Spectral Multi-Tap Integration: Replaces the basic per-channel sample shift with a continuous fractional integration loop across the spectrum. Blending adjacent shifted samples generates an organically smoothed color fringe, preventing the hard-edged stepping artifacts of a single discrete shift.
+        // Spectral Multi-Tap Integration: Replaces the basic per-channel sample shift with a continuous fractional integration loop across the spectrum. Hardware linear + clamp-to-edge sampling matches the previous manual 4-tap gather at 1/4 the texture fetches.
+//      // Spectral Multi-Tap Integration: Replaces the basic per-channel sample shift with a continuous fractional integration loop across the spectrum. Hardware linear + clamp-to-edge sampling matches the previous manual 4-tap gather at 1/4 the texture fetches.
         float3 weightedColorSum = float3(0.0);
 //      float3 weightedColorSum = float3(0.0);
         float3 channelWeightSum = float3(0.0);
@@ -94,10 +73,10 @@
             float spectralShift = (normalizedTapPosition - 0.5) * 2.0;
 //          float spectralShift = (normalizedTapPosition - 0.5) * 2.0;
 
-            float2 samplePixelCoord = (centerUv + radialAberrationOffset * spectralShift) * float2(outputImageSize);
-//          float2 samplePixelCoord = (centerUv + radialAberrationOffset * spectralShift) * float2(outputImageSize);
-            float3 sampledColor = sampleInputBilinear(samplePixelCoord, outputImageSize);
-//          float3 sampledColor = sampleInputBilinear(samplePixelCoord, outputImageSize);
+            float2 sampleUv = centerUv + radialAberrationOffset * spectralShift;
+//          float2 sampleUv = centerUv + radialAberrationOffset * spectralShift;
+            float3 sampledColor = textureInput.SampleLevel(sampleUv, 0.0).rgb;
+//          float3 sampledColor = textureInput.SampleLevel(sampleUv, 0.0).rgb;
 
             // Triangular spectral weights: red peaks at the +1 shift, green at the centre, blue at the -1 shift.
 //          // Triangular spectral weights: red peaks at the +1 shift, green at the centre, blue at the -1 shift.

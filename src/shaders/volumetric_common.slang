@@ -49,12 +49,14 @@
 //  // direction light was travelling and the direction it scatters into, so g > 0 is forward scattering.
     public float henyeyGreenstein(float cosTheta, float anisotropy) {
 //  public float henyeyGreenstein(float cosTheta, float anisotropy) {
-        float anisotropySquared = anisotropy * anisotropy;
-//      float anisotropySquared = anisotropy * anisotropy;
-        float denominator = 1.0 + anisotropySquared - 2.0 * anisotropy * cosTheta;
-//      float denominator = 1.0 + anisotropySquared - 2.0 * anisotropy * cosTheta;
-        return (1.0 - anisotropySquared) / (4.0 * PI * denominator * sqrt(max(denominator, 1.0e-6)));
-//      return (1.0 - anisotropySquared) / (4.0 * PI * denominator * sqrt(max(denominator, 1.0e-6)));
+        float clampedAnisotropy = clamp(anisotropy, -0.999, 0.999);
+//      float clampedAnisotropy = clamp(anisotropy, -0.999, 0.999);
+        float anisotropySquared = clampedAnisotropy * clampedAnisotropy;
+//      float anisotropySquared = clampedAnisotropy * clampedAnisotropy;
+        float denominator = max(1.0 + anisotropySquared - 2.0 * clampedAnisotropy * cosTheta, 1.0e-6);
+//      float denominator = max(1.0 + anisotropySquared - 2.0 * clampedAnisotropy * cosTheta, 1.0e-6);
+        return (1.0 - anisotropySquared) / (4.0 * PI * denominator * sqrt(denominator));
+//      return (1.0 - anisotropySquared) / (4.0 * PI * denominator * sqrt(denominator));
     }
 //  }
 
@@ -64,18 +66,20 @@
 //  // so the phase-over-pdf ratio is 1 and the path throughput only picks up the medium albedo.
     public float3 sampleHenyeyGreenstein(float3 travelDirection, float anisotropy, float randomA, float randomB) {
 //  public float3 sampleHenyeyGreenstein(float3 travelDirection, float anisotropy, float randomA, float randomB) {
+        float clampedAnisotropy = clamp(anisotropy, -0.999, 0.999);
+//      float clampedAnisotropy = clamp(anisotropy, -0.999, 0.999);
         float cosTheta;
 //      float cosTheta;
-        if (abs(anisotropy) < 1.0e-3) {
-//      if (abs(anisotropy) < 1.0e-3) {
+        if (abs(clampedAnisotropy) < 1.0e-3) {
+//      if (abs(clampedAnisotropy) < 1.0e-3) {
             cosTheta = 1.0 - 2.0 * randomA;
 //          cosTheta = 1.0 - 2.0 * randomA;
         } else {
 //      } else {
-            float squareTerm = (1.0 - anisotropy * anisotropy) / (1.0 - anisotropy + 2.0 * anisotropy * randomA);
-//          float squareTerm = (1.0 - anisotropy * anisotropy) / (1.0 - anisotropy + 2.0 * anisotropy * randomA);
-            cosTheta = (1.0 + anisotropy * anisotropy - squareTerm * squareTerm) / (2.0 * anisotropy);
-//          cosTheta = (1.0 + anisotropy * anisotropy - squareTerm * squareTerm) / (2.0 * anisotropy);
+            float squareTerm = (1.0 - clampedAnisotropy * clampedAnisotropy) / max(1.0 - clampedAnisotropy + 2.0 * clampedAnisotropy * randomA, 1.0e-6);
+//          float squareTerm = (1.0 - clampedAnisotropy * clampedAnisotropy) / max(1.0 - clampedAnisotropy + 2.0 * clampedAnisotropy * randomA, 1.0e-6);
+            cosTheta = (1.0 + clampedAnisotropy * clampedAnisotropy - squareTerm * squareTerm) / (2.0 * clampedAnisotropy);
+//          cosTheta = (1.0 + clampedAnisotropy * clampedAnisotropy - squareTerm * squareTerm) / (2.0 * clampedAnisotropy);
         }
 //      }
         cosTheta = clamp(cosTheta, -1.0, 1.0);

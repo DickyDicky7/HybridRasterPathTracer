@@ -36,6 +36,8 @@
         const float desaturation = 0.15;
 //      const float desaturation = 0.15;
 
+        color = max(color, float3(0.0));
+//      color = max(color, float3(0.0));
         float x = min(color.r, min(color.g, color.b));
 //      float x = min(color.r, min(color.g, color.b));
         float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
@@ -103,8 +105,8 @@
         float3 w1 = 1.0 - w0 - w2;
 //      float3 w1 = 1.0 - w0 - w2;
 
-        float3 T = m * pow(x / m, float3(c)) + b;              // toe
-//      float3 T = m * pow(x / m, float3(c)) + b;              // toe
+        float3 T = m * pow(min(x / m, float3(1.0)), float3(c)) + b; // toe (clamped so huge x cannot overflow T * 0 to NaN)
+//      float3 T = m * pow(min(x / m, float3(1.0)), float3(c)) + b; // toe (clamped so huge x cannot overflow T * 0 to NaN)
         float3 S = P - (P - S1) * exp(CP * (x - S0));        // shoulder
 //      float3 S = P - (P - S1) * exp(CP * (x - S0));        // shoulder
         float3 L = m + a * (x - m);                          // linear mid-section

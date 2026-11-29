@@ -77,6 +77,16 @@
 
         float4 color = textureInput.Load(int3(coord, 0));
 //      float4 color = textureInput.Load(int3(coord, 0));
+        if (any(isnan(color.rgb)) || any(isinf(color.rgb))) {
+//      if (any(isnan(color.rgb)) || any(isinf(color.rgb))) {
+            color.rgb = float3(0.0);
+//          color.rgb = float3(0.0);
+        } else {
+//      } else {
+            color.rgb = max(color.rgb, float3(0.0));
+//          color.rgb = max(color.rgb, float3(0.0));
+        }
+//      }
 
         float exposure = computeExposure();
 //      float exposure = computeExposure();
@@ -87,7 +97,7 @@
         color.rgb = pow(max(color.rgb, float3(0.0)), float3(1.0 / DISPLAY_GAMMA));
 //      color.rgb = pow(max(color.rgb, float3(0.0)), float3(1.0 / DISPLAY_GAMMA));
 
-        textureOutput.Store(coord, color);
-//      textureOutput.Store(coord, color);
+        textureOutput.Store(coord, float4(color.rgb, 1.0));
+//      textureOutput.Store(coord, float4(color.rgb, 1.0));
     }
 //  }

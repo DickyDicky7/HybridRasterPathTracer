@@ -27,8 +27,8 @@
 //      if (uRenderMode != 0) {
             if (uRenderMode == 1) {
 //          if (uRenderMode == 1) {
-                fragmentColor = float4(val.rgb, 1.0);
-//              fragmentColor = float4(val.rgb, 1.0);
+                fragmentColor = float4(pow(max(val.rgb, float3(0.0)), float3(1.0 / DISPLAY_GAMMA)), 1.0);
+//              fragmentColor = float4(pow(max(val.rgb, float3(0.0)), float3(1.0 / DISPLAY_GAMMA)), 1.0);
             } else if (uRenderMode == 2) {
 //          } else if (uRenderMode == 2) {
                 fragmentColor = float4(val.rgb * 0.5 + 0.5, 1.0);
@@ -47,8 +47,6 @@
 //              fragmentColor = float4(1.0, 0.0, 1.0, 1.0);
             }
 //          }
-            fragmentColor.rgb = pow(max(fragmentColor.rgb, float3(0.0)), float3(1.0 / DISPLAY_GAMMA));
-//          fragmentColor.rgb = pow(max(fragmentColor.rgb, float3(0.0)), float3(1.0 / DISPLAY_GAMMA));
         } else {
 //      } else {
             fragmentColor = float4(val.rgb, 1.0);

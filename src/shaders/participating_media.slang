@@ -143,12 +143,14 @@
 //          // Ray against the unit sphere in box-normalized space: |localOrigin + t * localDirection|^2 = 1.
             float3 volumeCentre = 0.5 * (uMediumVolumes[volumeIndex].aabbMin + uMediumVolumes[volumeIndex].aabbMax);
 //          float3 volumeCentre = 0.5 * (uMediumVolumes[volumeIndex].aabbMin + uMediumVolumes[volumeIndex].aabbMax);
-            float3 volumeHalfExtent = 0.5 * (uMediumVolumes[volumeIndex].aabbMax - uMediumVolumes[volumeIndex].aabbMin);
-//          float3 volumeHalfExtent = 0.5 * (uMediumVolumes[volumeIndex].aabbMax - uMediumVolumes[volumeIndex].aabbMin);
-            float3 localOrigin = (rayOrigin - volumeCentre) / volumeHalfExtent;
-//          float3 localOrigin = (rayOrigin - volumeCentre) / volumeHalfExtent;
-            float3 localDirection = rayDirection / volumeHalfExtent;
-//          float3 localDirection = rayDirection / volumeHalfExtent;
+            float3 volumeHalfExtent = max(0.5 * (uMediumVolumes[volumeIndex].aabbMax - uMediumVolumes[volumeIndex].aabbMin), float3(1.0e-6));
+//          float3 volumeHalfExtent = max(0.5 * (uMediumVolumes[volumeIndex].aabbMax - uMediumVolumes[volumeIndex].aabbMin), float3(1.0e-6));
+            float3 invHalfExtent = 1.0 / volumeHalfExtent;
+//          float3 invHalfExtent = 1.0 / volumeHalfExtent;
+            float3 localOrigin = (rayOrigin - volumeCentre) * invHalfExtent;
+//          float3 localOrigin = (rayOrigin - volumeCentre) * invHalfExtent;
+            float3 localDirection = rayDirection * invHalfExtent;
+//          float3 localDirection = rayDirection * invHalfExtent;
             float quadraticA = dot(localDirection, localDirection);
 //          float quadraticA = dot(localDirection, localDirection);
             float quadraticHalfB = dot(localOrigin, localDirection);
@@ -176,26 +178,22 @@
     }
 //  }
 
-    // Normalized density in [0, 1], so the volume's density field doubles as its exact majorant.
-//  // Normalized density in [0, 1], so the volume's density field doubles as its exact majorant.
-    // Clouds are an ellipsoidal puff with a flattened base, carved by the shared Perlin-Worley noise.
-//  // Clouds are an ellipsoidal puff with a flattened base, carved by the shared Perlin-Worley noise.
-    public float mediumVolumeDensity(int volumeIndex, float3 position) {
-//  public float mediumVolumeDensity(int volumeIndex, float3 position) {
-        if (uMediumVolumes[volumeIndex].kind == MEDIUM_KIND_FOG) {
-//      if (uMediumVolumes[volumeIndex].kind == MEDIUM_KIND_FOG) {
-            return 1.0;
-//          return 1.0;
+    // Normalized cloud density evaluated from pre-transformed local ellipsoid and noise coordinates so
+//  // Normalized cloud density evaluated from pre-transformed local ellipsoid and noise coordinates so
+    // tracking loops avoid repeating box-centre / reciprocal-extent divisions on every free-flight step.
+//  // tracking loops avoid repeating box-centre / reciprocal-extent divisions on every free-flight step.
+    float cloudDensityFromLocal(float3 localPosition, float3 noiseCoordinates) {
+//  float cloudDensityFromLocal(float3 localPosition, float3 noiseCoordinates) {
+        float localRadiusSquared = dot(localPosition, localPosition);
+//      float localRadiusSquared = dot(localPosition, localPosition);
+        if (localRadiusSquared >= 1.0 || localPosition.y <= -1.0) {
+//      if (localRadiusSquared >= 1.0 || localPosition.y <= -1.0) {
+            return 0.0;
+//          return 0.0;
         }
 //      }
-        float3 volumeCentre = 0.5 * (uMediumVolumes[volumeIndex].aabbMin + uMediumVolumes[volumeIndex].aabbMax);
-//      float3 volumeCentre = 0.5 * (uMediumVolumes[volumeIndex].aabbMin + uMediumVolumes[volumeIndex].aabbMax);
-        float3 volumeHalfExtent = 0.5 * (uMediumVolumes[volumeIndex].aabbMax - uMediumVolumes[volumeIndex].aabbMin);
-//      float3 volumeHalfExtent = 0.5 * (uMediumVolumes[volumeIndex].aabbMax - uMediumVolumes[volumeIndex].aabbMin);
-        float3 localPosition = (position - volumeCentre) / volumeHalfExtent;
-//      float3 localPosition = (position - volumeCentre) / volumeHalfExtent;
-        float shape = clamp(remapValue(length(localPosition), 1.0, 0.3, 0.0, 1.0), 0.0, 1.0);
-//      float shape = clamp(remapValue(length(localPosition), 1.0, 0.3, 0.0, 1.0), 0.0, 1.0);
+        float shape = clamp(remapValue(sqrt(localRadiusSquared), 1.0, 0.3, 0.0, 1.0), 0.0, 1.0);
+//      float shape = clamp(remapValue(sqrt(localRadiusSquared), 1.0, 0.3, 0.0, 1.0), 0.0, 1.0);
         shape *= clamp(remapValue(localPosition.y, -1.0, -0.6, 0.0, 1.0), 0.0, 1.0);
 //      shape *= clamp(remapValue(localPosition.y, -1.0, -0.6, 0.0, 1.0), 0.0, 1.0);
         if (shape <= 0.0) {
@@ -204,8 +202,6 @@
 //          return 0.0;
         }
 //      }
-        float3 noiseCoordinates = position * uMediumVolumes[volumeIndex].noiseFrequency;
-//      float3 noiseCoordinates = position * uMediumVolumes[volumeIndex].noiseFrequency;
         float baseShape = sampleCloudBaseShape(noiseCoordinates);
 //      float baseShape = sampleCloudBaseShape(noiseCoordinates);
         float density = clamp(remapValue(baseShape, 1.0 - shape, 1.0, 0.0, 1.0), 0.0, 1.0);
@@ -223,6 +219,27 @@
     }
 //  }
 
+    // Normalized density in [0, 1], so the volume's density field doubles as its exact majorant.
+//  // Normalized density in [0, 1], so the volume's density field doubles as its exact majorant.
+    // Clouds are an ellipsoidal puff with a flattened base, carved by the shared Perlin-Worley noise.
+//  // Clouds are an ellipsoidal puff with a flattened base, carved by the shared Perlin-Worley noise.
+    public float mediumVolumeDensity(int volumeIndex, float3 position) {
+//  public float mediumVolumeDensity(int volumeIndex, float3 position) {
+        if (uMediumVolumes[volumeIndex].kind == MEDIUM_KIND_FOG) {
+//      if (uMediumVolumes[volumeIndex].kind == MEDIUM_KIND_FOG) {
+            return 1.0;
+//          return 1.0;
+        }
+//      }
+        float3 volumeCentre = 0.5 * (uMediumVolumes[volumeIndex].aabbMin + uMediumVolumes[volumeIndex].aabbMax);
+//      float3 volumeCentre = 0.5 * (uMediumVolumes[volumeIndex].aabbMin + uMediumVolumes[volumeIndex].aabbMax);
+        float3 volumeHalfExtent = max(0.5 * (uMediumVolumes[volumeIndex].aabbMax - uMediumVolumes[volumeIndex].aabbMin), float3(1.0e-6));
+//      float3 volumeHalfExtent = max(0.5 * (uMediumVolumes[volumeIndex].aabbMax - uMediumVolumes[volumeIndex].aabbMin), float3(1.0e-6));
+        return cloudDensityFromLocal((position - volumeCentre) / volumeHalfExtent, position * uMediumVolumes[volumeIndex].noiseFrequency);
+//      return cloudDensityFromLocal((position - volumeCentre) / volumeHalfExtent, position * uMediumVolumes[volumeIndex].noiseFrequency);
+    }
+//  }
+
     // Distance to this volume's first real collision inside [entryDistance, exitDistance], or INF.
 //  // Distance to this volume's first real collision inside [entryDistance, exitDistance], or INF.
     public float sampleMediumVolumeFreeFlight<Random : IMediumRandom>(int volumeIndex, float3 rayOrigin, float3 rayDirection, float entryDistance, float exitDistance) {
@@ -235,20 +252,36 @@
 //          return INF;
         }
 //      }
+        float invMajorant = 1.0 / majorant;
+//      float invMajorant = 1.0 / majorant;
         float trackedDistance = entryDistance;
 //      float trackedDistance = entryDistance;
         if (uMediumVolumes[volumeIndex].kind == MEDIUM_KIND_FOG) {
 //      if (uMediumVolumes[volumeIndex].kind == MEDIUM_KIND_FOG) {
-            trackedDistance -= log(1.0 - Random.next()) / majorant;
-//          trackedDistance -= log(1.0 - Random.next()) / majorant;
+            trackedDistance -= log(1.0 - Random.next()) * invMajorant;
+//          trackedDistance -= log(1.0 - Random.next()) * invMajorant;
             return (trackedDistance < exitDistance) ? trackedDistance : INF;
 //          return (trackedDistance < exitDistance) ? trackedDistance : INF;
         }
 //      }
+        float3 volumeCentre = 0.5 * (uMediumVolumes[volumeIndex].aabbMin + uMediumVolumes[volumeIndex].aabbMax);
+//      float3 volumeCentre = 0.5 * (uMediumVolumes[volumeIndex].aabbMin + uMediumVolumes[volumeIndex].aabbMax);
+        float3 invHalfExtent = 1.0 / max(0.5 * (uMediumVolumes[volumeIndex].aabbMax - uMediumVolumes[volumeIndex].aabbMin), float3(1.0e-6));
+//      float3 invHalfExtent = 1.0 / max(0.5 * (uMediumVolumes[volumeIndex].aabbMax - uMediumVolumes[volumeIndex].aabbMin), float3(1.0e-6));
+        float3 localOrigin = (rayOrigin - volumeCentre) * invHalfExtent;
+//      float3 localOrigin = (rayOrigin - volumeCentre) * invHalfExtent;
+        float3 localDirection = rayDirection * invHalfExtent;
+//      float3 localDirection = rayDirection * invHalfExtent;
+        float noiseFrequency = uMediumVolumes[volumeIndex].noiseFrequency;
+//      float noiseFrequency = uMediumVolumes[volumeIndex].noiseFrequency;
+        float3 noiseOrigin = rayOrigin * noiseFrequency;
+//      float3 noiseOrigin = rayOrigin * noiseFrequency;
+        float3 noiseDirection = rayDirection * noiseFrequency;
+//      float3 noiseDirection = rayDirection * noiseFrequency;
         for (int trackingStep = 0; trackingStep < MEDIUM_MAX_TRACKING_STEPS; trackingStep++) {
 //      for (int trackingStep = 0; trackingStep < MEDIUM_MAX_TRACKING_STEPS; trackingStep++) {
-            trackedDistance -= log(1.0 - Random.next()) / majorant;
-//          trackedDistance -= log(1.0 - Random.next()) / majorant;
+            trackedDistance -= log(1.0 - Random.next()) * invMajorant;
+//          trackedDistance -= log(1.0 - Random.next()) * invMajorant;
             if (trackedDistance >= exitDistance) {
 //          if (trackedDistance >= exitDistance) {
                 return INF;
@@ -257,8 +290,8 @@
 //          }
             // Real collision with probability density / majorant; otherwise a null collision, keep going.
 //          // Real collision with probability density / majorant; otherwise a null collision, keep going.
-            if (Random.next() < mediumVolumeDensity(volumeIndex, rayOrigin + rayDirection * trackedDistance)) {
-//          if (Random.next() < mediumVolumeDensity(volumeIndex, rayOrigin + rayDirection * trackedDistance)) {
+            if (Random.next() < cloudDensityFromLocal(localOrigin + localDirection * trackedDistance, noiseOrigin + noiseDirection * trackedDistance)) {
+//          if (Random.next() < cloudDensityFromLocal(localOrigin + localDirection * trackedDistance, noiseOrigin + noiseDirection * trackedDistance)) {
                 return trackedDistance;
 //              return trackedDistance;
             }
@@ -355,20 +388,36 @@
 //              continue;
             }
 //          }
+            float invMajorant = 1.0 / majorant;
+//          float invMajorant = 1.0 / majorant;
+            float3 volumeCentre = 0.5 * (uMediumVolumes[volumeIndex].aabbMin + uMediumVolumes[volumeIndex].aabbMax);
+//          float3 volumeCentre = 0.5 * (uMediumVolumes[volumeIndex].aabbMin + uMediumVolumes[volumeIndex].aabbMax);
+            float3 invHalfExtent = 1.0 / max(0.5 * (uMediumVolumes[volumeIndex].aabbMax - uMediumVolumes[volumeIndex].aabbMin), float3(1.0e-6));
+//          float3 invHalfExtent = 1.0 / max(0.5 * (uMediumVolumes[volumeIndex].aabbMax - uMediumVolumes[volumeIndex].aabbMin), float3(1.0e-6));
+            float3 localOrigin = (rayOrigin - volumeCentre) * invHalfExtent;
+//          float3 localOrigin = (rayOrigin - volumeCentre) * invHalfExtent;
+            float3 localDirection = rayDirection * invHalfExtent;
+//          float3 localDirection = rayDirection * invHalfExtent;
+            float noiseFrequency = uMediumVolumes[volumeIndex].noiseFrequency;
+//          float noiseFrequency = uMediumVolumes[volumeIndex].noiseFrequency;
+            float3 noiseOrigin = rayOrigin * noiseFrequency;
+//          float3 noiseOrigin = rayOrigin * noiseFrequency;
+            float3 noiseDirection = rayDirection * noiseFrequency;
+//          float3 noiseDirection = rayDirection * noiseFrequency;
             float trackedDistance = entryDistance;
 //          float trackedDistance = entryDistance;
             for (int trackingStep = 0; trackingStep < MEDIUM_MAX_TRACKING_STEPS; trackingStep++) {
 //          for (int trackingStep = 0; trackingStep < MEDIUM_MAX_TRACKING_STEPS; trackingStep++) {
-                trackedDistance -= log(1.0 - Random.next()) / majorant;
-//              trackedDistance -= log(1.0 - Random.next()) / majorant;
+                trackedDistance -= log(1.0 - Random.next()) * invMajorant;
+//              trackedDistance -= log(1.0 - Random.next()) * invMajorant;
                 if (trackedDistance >= exitDistance) {
 //              if (trackedDistance >= exitDistance) {
                     break;
 //                  break;
                 }
 //              }
-                transmittance *= 1.0 - mediumVolumeDensity(volumeIndex, rayOrigin + rayDirection * trackedDistance);
-//              transmittance *= 1.0 - mediumVolumeDensity(volumeIndex, rayOrigin + rayDirection * trackedDistance);
+                transmittance *= 1.0 - cloudDensityFromLocal(localOrigin + localDirection * trackedDistance, noiseOrigin + noiseDirection * trackedDistance);
+//              transmittance *= 1.0 - cloudDensityFromLocal(localOrigin + localDirection * trackedDistance, noiseOrigin + noiseDirection * trackedDistance);
                 if (transmittance <= 0.0) {
 //              if (transmittance <= 0.0) {
                     return 0.0;

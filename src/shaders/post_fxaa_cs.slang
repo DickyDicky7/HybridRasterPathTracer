@@ -103,10 +103,10 @@
         float luminanceContrastRange = maximumLuminance - minimumLuminance;
 //      float luminanceContrastRange = maximumLuminance - minimumLuminance;
 
-        // --- Early out: when local contrast is below threshold, pass the pixel through unchanged ---
-//      // --- Early out: when local contrast is below threshold, pass the pixel through unchanged ---
-        if (luminanceContrastRange < max(MINIMUM_ABSOLUTE_EDGE_CONTRAST, maximumLuminance * RELATIVE_EDGE_CONTRAST_THRESHOLD)) {
-//      if (luminanceContrastRange < max(MINIMUM_ABSOLUTE_EDGE_CONTRAST, maximumLuminance * RELATIVE_EDGE_CONTRAST_THRESHOLD)) {
+        // --- Early out: when local contrast is below threshold (or NaN), pass the pixel through unchanged ---
+//      // --- Early out: when local contrast is below threshold (or NaN), pass the pixel through unchanged ---
+        if (!(luminanceContrastRange >= max(MINIMUM_ABSOLUTE_EDGE_CONTRAST, maximumLuminance * RELATIVE_EDGE_CONTRAST_THRESHOLD))) {
+//      if (!(luminanceContrastRange >= max(MINIMUM_ABSOLUTE_EDGE_CONTRAST, maximumLuminance * RELATIVE_EDGE_CONTRAST_THRESHOLD))) {
             textureOutput.Store(destinationPixelCoord, float4(centerPixelColor, 1.0));
 //          textureOutput.Store(destinationPixelCoord, float4(centerPixelColor, 1.0));
             return;

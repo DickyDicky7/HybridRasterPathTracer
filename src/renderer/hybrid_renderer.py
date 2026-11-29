@@ -143,6 +143,28 @@ class HybridRenderer:
 #       self.last_point_lights: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
         self.last_uploaded_prev_point_lights: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
 #       self.last_uploaded_prev_point_lights: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
+        self.last_uploaded_lights_shading: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
+#       self.last_uploaded_lights_shading: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
+        self.last_uploaded_lights_nrc_gather: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
+#       self.last_uploaded_lights_nrc_gather: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
+        self.last_uploaded_lights_restir: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
+#       self.last_uploaded_lights_restir: typing.Optional[list[tuple[vec3f32, vec3f32, float, float, float]]] = None
+        self.last_uploaded_view_matrix: typing.Optional[rr.Matrix44] = None
+#       self.last_uploaded_view_matrix: typing.Optional[rr.Matrix44] = None
+        self.last_uploaded_shading_static: typing.Optional[tuple[typing.Any, ...]] = None
+#       self.last_uploaded_shading_static: typing.Optional[tuple[typing.Any, ...]] = None
+        self.last_uploaded_shading_cam: typing.Optional[tuple[typing.Any, ...]] = None
+#       self.last_uploaded_shading_cam: typing.Optional[tuple[typing.Any, ...]] = None
+        self.last_uploaded_nrc_gather_static: typing.Optional[tuple[typing.Any, ...]] = None
+#       self.last_uploaded_nrc_gather_static: typing.Optional[tuple[typing.Any, ...]] = None
+        self.last_uploaded_nrc_gather_cam: typing.Optional[tuple[float, float, float]] = None
+#       self.last_uploaded_nrc_gather_cam: typing.Optional[tuple[float, float, float]] = None
+        self.last_uploaded_nrc_train_static: typing.Optional[tuple[typing.Any, ...]] = None
+#       self.last_uploaded_nrc_train_static: typing.Optional[tuple[typing.Any, ...]] = None
+        self.last_uploaded_restir_static: typing.Optional[tuple[typing.Any, ...]] = None
+#       self.last_uploaded_restir_static: typing.Optional[tuple[typing.Any, ...]] = None
+        self.last_uploaded_restir_cam: typing.Optional[tuple[typing.Any, ...]] = None
+#       self.last_uploaded_restir_cam: typing.Optional[tuple[typing.Any, ...]] = None
         self.last_uploaded_render_mode: typing.Optional[int] = None
 #       self.last_uploaded_render_mode: typing.Optional[int] = None
         self.was_restir_active: bool = False
@@ -1595,6 +1617,30 @@ class HybridRenderer:
 #       self.last_pixel_delta_v = None
         self.last_point_lights = None
 #       self.last_point_lights = None
+        self.last_uploaded_prev_point_lights = None
+#       self.last_uploaded_prev_point_lights = None
+        self.last_uploaded_lights_shading = None
+#       self.last_uploaded_lights_shading = None
+        self.last_uploaded_lights_nrc_gather = None
+#       self.last_uploaded_lights_nrc_gather = None
+        self.last_uploaded_lights_restir = None
+#       self.last_uploaded_lights_restir = None
+        self.last_uploaded_view_matrix = None
+#       self.last_uploaded_view_matrix = None
+        self.last_uploaded_shading_static = None
+#       self.last_uploaded_shading_static = None
+        self.last_uploaded_shading_cam = None
+#       self.last_uploaded_shading_cam = None
+        self.last_uploaded_nrc_gather_static = None
+#       self.last_uploaded_nrc_gather_static = None
+        self.last_uploaded_nrc_gather_cam = None
+#       self.last_uploaded_nrc_gather_cam = None
+        self.last_uploaded_nrc_train_static = None
+#       self.last_uploaded_nrc_train_static = None
+        self.last_uploaded_restir_static = None
+#       self.last_uploaded_restir_static = None
+        self.last_uploaded_restir_cam = None
+#       self.last_uploaded_restir_cam = None
         self.was_restir_active = False
 #       self.was_restir_active = False
         pass
@@ -2180,8 +2226,12 @@ class HybridRenderer:
 
         # 1. Rasterize to G-Buffer
 #       # 1. Rasterize to G-Buffer
-        self.program_geometry.write("uTransformView", transform_view.astype(dtype=np.float32).tobytes())
-#       self.program_geometry.write("uTransformView", transform_view.astype(dtype=np.float32).tobytes())
+        if self.last_uploaded_view_matrix is not transform_view:
+#       if self.last_uploaded_view_matrix is not transform_view:
+            self.program_geometry.write("uTransformView", transform_view.astype(dtype=np.float32).tobytes())
+#           self.program_geometry.write("uTransformView", transform_view.astype(dtype=np.float32).tobytes())
+            self.last_uploaded_view_matrix = transform_view
+#           self.last_uploaded_view_matrix = transform_view
         self.program_geometry.write("uTransformProjection", transform_projection.astype(dtype=np.float32).tobytes())
 #       self.program_geometry.write("uTransformProjection", transform_projection.astype(dtype=np.float32).tobytes())
 
@@ -2279,8 +2329,8 @@ class HybridRenderer:
             packed_lights.append((light["position"], light["color"], light["radius"], prob, cumulative_prob))
 #           packed_lights.append((light["position"], light["color"], light["radius"], prob, cumulative_prob))
 
-        if "uPointLightCount" in self.program_shading:
-#       if "uPointLightCount" in self.program_shading:
+        if "uPointLightCount" in self.program_shading and self.last_uploaded_lights_shading != packed_lights:
+#       if "uPointLightCount" in self.program_shading and self.last_uploaded_lights_shading != packed_lights:
             self.program_shading["uPointLightCount"] = num_point_lights
 #           self.program_shading["uPointLightCount"] = num_point_lights
             for i, (pos, color, r, prob, cdf) in enumerate(packed_lights):
@@ -2299,11 +2349,9 @@ class HybridRenderer:
 #                       self.program_shading[f"uPointLights[{i}].cdf"] = cdf
                         self.program_shading[f"uPointLights[{i}].pdf"] = prob
 #                       self.program_shading[f"uPointLights[{i}].pdf"] = prob
+            self.last_uploaded_lights_shading = packed_lights
+#           self.last_uploaded_lights_shading = packed_lights
 
-        if "uCameraGlobalPosition" in self.program_shading:
-#       if "uCameraGlobalPosition" in self.program_shading:
-            self.program_shading["uCameraGlobalPosition"] = tuple(self.camera.look_from)
-#           self.program_shading["uCameraGlobalPosition"] = tuple(self.camera.look_from)
         if "uFrameCount" in self.program_shading:
 #       if "uFrameCount" in self.program_shading:
             self.program_shading["uFrameCount"] = self.frame_count
@@ -2314,37 +2362,68 @@ class HybridRenderer:
 #       if "uCacheFrameCounter" in self.program_shading:
             self.program_shading["uCacheFrameCounter"] = self.cache_frame_counter
 #           self.program_shading["uCacheFrameCounter"] = self.cache_frame_counter
-        if "uCacheBlendFactor" in self.program_shading:
-#       if "uCacheBlendFactor" in self.program_shading:
-            # The hash radiance cache and the Neural Radiance Cache are two answers to the same
-#           # The hash radiance cache and the Neural Radiance Cache are two answers to the same
-            # question, and with NRC on the hash cache cannot win: hybrid_shading_cs.slang breaks out
-#           # question, and with NRC on the hash cache cannot win: hybrid_shading_cs.slang breaks out
-            # of the path at the NRC vertex before writeCache is reached, so nothing is ever written
-#           # of the path at the NRC vertex before writeCache is reached, so nothing is ever written
-            # at a diffuse vertex. What survives is the worst of both -- readCache still runs on every
-#           # at a diffuse vertex. What survives is the worst of both -- readCache still runs on every
-            # secondary bounce, and can still fire on a stale entry left by a metallic or near-mirror
-#           # secondary bounce, and can still fire on a stale entry left by a metallic or near-mirror
-            # vertex, pre-empting the network's full outgoing radiance with a direct-only value.
-#           # vertex, pre-empting the network's full outgoing radiance with a direct-only value.
-            # Switching the blend off makes the supersession explicit instead of accidental.
-#           # Switching the blend off makes the supersession explicit instead of accidental.
-            self.program_shading["uCacheBlendFactor"] = 0.0 if self.is_nrc_enabled else 0.5
-#           self.program_shading["uCacheBlendFactor"] = 0.0 if self.is_nrc_enabled else 0.5
-
-        if "uUseHdri" in self.program_shading:
-#       if "uUseHdri" in self.program_shading:
-            self.program_shading["uUseHdri"] = self.use_hdri
-#           self.program_shading["uUseHdri"] = self.use_hdri
-        # Volumetrics: baked sky cloud layer and cloud noise volume (bound for the gather pass too)
-#       # Volumetrics: baked sky cloud layer and cloud noise volume (bound for the gather pass too)
-        self.upload_volumetric_uniforms(program=self.program_shading)
-#       self.upload_volumetric_uniforms(program=self.program_shading)
-
 
         w, h = self.window_size
 #       w, h = self.window_size
+
+        shading_static_key: tuple[typing.Any, ...] = (
+#       shading_static_key: tuple[typing.Any, ...] = (
+            self.use_hdri, self.is_sky_clouds_active, self.current_scene.sky_cloud_coverage, self.current_scene.sky_cloud_density,
+#           self.use_hdri, self.is_sky_clouds_active, self.current_scene.sky_cloud_coverage, self.current_scene.sky_cloud_density,
+            self.is_media_enabled, self.current_scene_index, self.nrc_position_offset, self.nrc_position_scale, w, h,
+#           self.is_media_enabled, self.current_scene_index, self.nrc_position_offset, self.nrc_position_scale, w, h,
+            self.is_nrc_enabled, self.is_restir_enabled, self.is_vrt_enabled, self.is_vrt_visualize,
+#           self.is_nrc_enabled, self.is_restir_enabled, self.is_vrt_enabled, self.is_vrt_visualize,
+        )
+#       )
+        if self.last_uploaded_shading_static != shading_static_key:
+#       if self.last_uploaded_shading_static != shading_static_key:
+            # Keep the legacy hash radiance cache disabled (0.0) in both NRC-on and NRC-off modes:
+#           # Keep the legacy hash radiance cache disabled (0.0) in both NRC-on and NRC-off modes:
+            # blending 0.5 when NRC is off introduces -6% to -10% direct-only bias and non-atomic races,
+#           # blending 0.5 when NRC is off introduces -6% to -10% direct-only bias and non-atomic races,
+            # whereas 0.0 makes toggling NRC off fall back cleanly to unbiased path tracing.
+#           # whereas 0.0 makes toggling NRC off fall back cleanly to unbiased path tracing.
+            if "uCacheBlendFactor" in self.program_shading:
+#           if "uCacheBlendFactor" in self.program_shading:
+                self.program_shading["uCacheBlendFactor"] = 0.0
+#               self.program_shading["uCacheBlendFactor"] = 0.0
+            if "uUseHdri" in self.program_shading:
+#           if "uUseHdri" in self.program_shading:
+                self.program_shading["uUseHdri"] = self.use_hdri
+#               self.program_shading["uUseHdri"] = self.use_hdri
+            # Volumetrics: baked sky cloud layer and cloud noise volume (bound for the gather pass too)
+#           # Volumetrics: baked sky cloud layer and cloud noise volume (bound for the gather pass too)
+            self.upload_volumetric_uniforms(program=self.program_shading)
+#           self.upload_volumetric_uniforms(program=self.program_shading)
+            if "uNRCEnabled" in self.program_shading:
+#           if "uNRCEnabled" in self.program_shading:
+                self.program_shading["uNRCEnabled"] = self.is_nrc_enabled
+#               self.program_shading["uNRCEnabled"] = self.is_nrc_enabled
+            if "uReSTIREnabled" in self.program_shading:
+#           if "uReSTIREnabled" in self.program_shading:
+                self.program_shading["uReSTIREnabled"] = self.is_restir_enabled
+#               self.program_shading["uReSTIREnabled"] = self.is_restir_enabled
+            if "uVRTEnabled" in self.program_shading:
+#           if "uVRTEnabled" in self.program_shading:
+                self.program_shading["uVRTEnabled"] = self.is_vrt_enabled
+#               self.program_shading["uVRTEnabled"] = self.is_vrt_enabled
+            if "uVRTVisualize" in self.program_shading:
+#           if "uVRTVisualize" in self.program_shading:
+                self.program_shading["uVRTVisualize"] = self.is_vrt_visualize
+#               self.program_shading["uVRTVisualize"] = self.is_vrt_visualize
+            if "uNRCPositionOffset" in self.program_shading:
+#           if "uNRCPositionOffset" in self.program_shading:
+                self.program_shading["uNRCPositionOffset"] = self.nrc_position_offset
+#               self.program_shading["uNRCPositionOffset"] = self.nrc_position_offset
+                self.program_shading["uNRCPositionScale"] = self.nrc_position_scale
+#               self.program_shading["uNRCPositionScale"] = self.nrc_position_scale
+            if "uResolution" in self.program_shading:
+#           if "uResolution" in self.program_shading:
+                self.program_shading["uResolution"] = (w, h)
+#               self.program_shading["uResolution"] = (w, h)
+            self.last_uploaded_shading_static = shading_static_key
+#           self.last_uploaded_shading_static = shading_static_key
 
         # Manual Ray Construction Uniforms (shared by ReSTIR DI passes and hybrid_shading_cs.slang)
 #       # Manual Ray Construction Uniforms (shared by ReSTIR DI passes and hybrid_shading_cs.slang)
@@ -2380,6 +2459,8 @@ class HybridRenderer:
 #       pixel_00_coordinates: rr.Vector3 = viewport_upper_left + 0.5 * (pixel_delta_u + pixel_delta_v)
         current_ray_base: rr.Vector3 = pixel_00_coordinates + (pixel_delta_u * jitter_x) + (pixel_delta_v * jitter_y) - self.camera.look_from
 #       current_ray_base: rr.Vector3 = pixel_00_coordinates + (pixel_delta_u * jitter_x) + (pixel_delta_v * jitter_y) - self.camera.look_from
+        cam_pos_tuple: tuple[float, float, float] = (float(self.camera.look_from[0]), float(self.camera.look_from[1]), float(self.camera.look_from[2]))
+#       cam_pos_tuple: tuple[float, float, float] = (float(self.camera.look_from[0]), float(self.camera.look_from[1]), float(self.camera.look_from[2]))
         pixel_00_tuple: tuple[float, float, float] = (float(pixel_00_coordinates[0]), float(pixel_00_coordinates[1]), float(pixel_00_coordinates[2]))
 #       pixel_00_tuple: tuple[float, float, float] = (float(pixel_00_coordinates[0]), float(pixel_00_coordinates[1]), float(pixel_00_coordinates[2]))
         pixel_delta_u_tuple: tuple[float, float, float] = (float(pixel_delta_u[0]), float(pixel_delta_u[1]), float(pixel_delta_u[2]))
@@ -2398,51 +2479,37 @@ class HybridRenderer:
             self.last_pixel_delta_v = pixel_delta_v_tuple
 #           self.last_pixel_delta_v = pixel_delta_v_tuple
 
-        if "uPixel00Coordinates" in self.program_shading:
-#       if "uPixel00Coordinates" in self.program_shading:
-            self.program_shading["uPixel00Coordinates"] = pixel_00_tuple
-#           self.program_shading["uPixel00Coordinates"] = pixel_00_tuple
-            self.program_shading["uPixelDeltaU"] = pixel_delta_u_tuple
-#           self.program_shading["uPixelDeltaU"] = pixel_delta_u_tuple
-            self.program_shading["uPixelDeltaV"] = pixel_delta_v_tuple
-#           self.program_shading["uPixelDeltaV"] = pixel_delta_v_tuple
+        shading_cam_key: tuple[typing.Any, ...] = (cam_pos_tuple, pixel_00_tuple, pixel_delta_u_tuple, pixel_delta_v_tuple, self.last_camera_position)
+#       shading_cam_key: tuple[typing.Any, ...] = (cam_pos_tuple, pixel_00_tuple, pixel_delta_u_tuple, pixel_delta_v_tuple, self.last_camera_position)
+        if self.last_uploaded_shading_cam != shading_cam_key:
+#       if self.last_uploaded_shading_cam != shading_cam_key:
+            if "uCameraGlobalPosition" in self.program_shading:
+#           if "uCameraGlobalPosition" in self.program_shading:
+                self.program_shading["uCameraGlobalPosition"] = cam_pos_tuple
+#               self.program_shading["uCameraGlobalPosition"] = cam_pos_tuple
+            if "uPixel00Coordinates" in self.program_shading:
+#           if "uPixel00Coordinates" in self.program_shading:
+                self.program_shading["uPixel00Coordinates"] = pixel_00_tuple
+#               self.program_shading["uPixel00Coordinates"] = pixel_00_tuple
+                self.program_shading["uPixelDeltaU"] = pixel_delta_u_tuple
+#               self.program_shading["uPixelDeltaU"] = pixel_delta_u_tuple
+                self.program_shading["uPixelDeltaV"] = pixel_delta_v_tuple
+#               self.program_shading["uPixelDeltaV"] = pixel_delta_v_tuple
+            if "uPreviousCameraPosition" in self.program_shading and self.last_camera_position is not None:
+#           if "uPreviousCameraPosition" in self.program_shading and self.last_camera_position is not None:
+                self.program_shading["uPreviousCameraPosition"] = self.last_camera_position
+#               self.program_shading["uPreviousCameraPosition"] = self.last_camera_position
+            self.last_uploaded_shading_cam = shading_cam_key
+#           self.last_uploaded_shading_cam = shading_cam_key
+
+        if "uJitter" in self.program_shading:
+#       if "uJitter" in self.program_shading:
             self.program_shading["uJitter"] = (jitter_x, jitter_y)
 #           self.program_shading["uJitter"] = (jitter_x, jitter_y)
-
-        if "uNRCEnabled" in self.program_shading:
-#       if "uNRCEnabled" in self.program_shading:
-            self.program_shading["uNRCEnabled"] = self.is_nrc_enabled
-#           self.program_shading["uNRCEnabled"] = self.is_nrc_enabled
-        if "uReSTIREnabled" in self.program_shading:
-#       if "uReSTIREnabled" in self.program_shading:
-            self.program_shading["uReSTIREnabled"] = self.is_restir_enabled
-#           self.program_shading["uReSTIREnabled"] = self.is_restir_enabled
-        if "uVRTEnabled" in self.program_shading:
-#       if "uVRTEnabled" in self.program_shading:
-            self.program_shading["uVRTEnabled"] = self.is_vrt_enabled
-#           self.program_shading["uVRTEnabled"] = self.is_vrt_enabled
-        if "uVRTVisualize" in self.program_shading:
-#       if "uVRTVisualize" in self.program_shading:
-            self.program_shading["uVRTVisualize"] = self.is_vrt_visualize
-#           self.program_shading["uVRTVisualize"] = self.is_vrt_visualize
-        if "uNRCPositionOffset" in self.program_shading:
-#       if "uNRCPositionOffset" in self.program_shading:
-            self.program_shading["uNRCPositionOffset"] = self.nrc_position_offset
-#           self.program_shading["uNRCPositionOffset"] = self.nrc_position_offset
-            self.program_shading["uNRCPositionScale"] = self.nrc_position_scale
-#           self.program_shading["uNRCPositionScale"] = self.nrc_position_scale
-        if "uResolution" in self.program_shading:
-#       if "uResolution" in self.program_shading:
-            self.program_shading["uResolution"] = (w, h)
-#           self.program_shading["uResolution"] = (w, h)
         if "uPreviousTransformViewProjection" in self.program_shading and self.last_view_proj_matrix is not None:
 #       if "uPreviousTransformViewProjection" in self.program_shading and self.last_view_proj_matrix is not None:
             self.program_shading.write("uPreviousTransformViewProjection", self.last_view_proj_matrix.astype(dtype=np.float32).tobytes())
 #           self.program_shading.write("uPreviousTransformViewProjection", self.last_view_proj_matrix.astype(dtype=np.float32).tobytes())
-        if "uPreviousCameraPosition" in self.program_shading and self.last_camera_position is not None:
-#       if "uPreviousCameraPosition" in self.program_shading and self.last_camera_position is not None:
-            self.program_shading["uPreviousCameraPosition"] = self.last_camera_position
-#           self.program_shading["uPreviousCameraPosition"] = self.last_camera_position
         if "uResetHistory" in self.program_shading:
 #       if "uResetHistory" in self.program_shading:
             self.program_shading["uResetHistory"] = self.is_scene_reset
@@ -2465,36 +2532,54 @@ class HybridRenderer:
 #           if "uTrainingStep" in self.program_nrc_gather:
                 self.program_nrc_gather["uTrainingStep"] = self.nrc_training_step
 #               self.program_nrc_gather["uTrainingStep"] = self.nrc_training_step
-            if "uNRCPositionOffset" in self.program_nrc_gather:
-#           if "uNRCPositionOffset" in self.program_nrc_gather:
-                self.program_nrc_gather["uNRCPositionOffset"] = self.nrc_position_offset
-#               self.program_nrc_gather["uNRCPositionOffset"] = self.nrc_position_offset
-                self.program_nrc_gather["uNRCPositionScale"] = self.nrc_position_scale
-#               self.program_nrc_gather["uNRCPositionScale"] = self.nrc_position_scale
-            if "uResolution" in self.program_nrc_gather:
-#           if "uResolution" in self.program_nrc_gather:
-                self.program_nrc_gather["uResolution"] = (w, h)
-#               self.program_nrc_gather["uResolution"] = (w, h)
-            if "uCameraGlobalPosition" in self.program_nrc_gather:
-#           if "uCameraGlobalPosition" in self.program_nrc_gather:
-                self.program_nrc_gather["uCameraGlobalPosition"] = tuple(self.camera.look_from)
-#               self.program_nrc_gather["uCameraGlobalPosition"] = tuple(self.camera.look_from)
-            if "uUseHdri" in self.program_nrc_gather:
-#           if "uUseHdri" in self.program_nrc_gather:
-                self.program_nrc_gather["uUseHdri"] = self.use_hdri
-#               self.program_nrc_gather["uUseHdri"] = self.use_hdri
-            # Same sky cloud layer and cloud noise as the shading pass: the training target sees the cloudy
-#           # Same sky cloud layer and cloud noise as the shading pass: the training target sees the cloudy
-            # sky and the media shadows the shading pass renders.
-#           # sky and the media shadows the shading pass renders.
-            self.upload_volumetric_uniforms(program=self.program_nrc_gather)
-#           self.upload_volumetric_uniforms(program=self.program_nrc_gather)
+            nrc_gather_static_key: tuple[typing.Any, ...] = (
+#           nrc_gather_static_key: tuple[typing.Any, ...] = (
+                self.nrc_position_offset, self.nrc_position_scale, w, h, self.use_hdri,
+#               self.nrc_position_offset, self.nrc_position_scale, w, h, self.use_hdri,
+                self.is_sky_clouds_active, self.current_scene.sky_cloud_coverage, self.current_scene.sky_cloud_density,
+#               self.is_sky_clouds_active, self.current_scene.sky_cloud_coverage, self.current_scene.sky_cloud_density,
+                self.is_media_enabled, self.current_scene_index,
+#               self.is_media_enabled, self.current_scene_index,
+            )
+#           )
+            if self.last_uploaded_nrc_gather_static != nrc_gather_static_key:
+#           if self.last_uploaded_nrc_gather_static != nrc_gather_static_key:
+                if "uNRCPositionOffset" in self.program_nrc_gather:
+#               if "uNRCPositionOffset" in self.program_nrc_gather:
+                    self.program_nrc_gather["uNRCPositionOffset"] = self.nrc_position_offset
+#                   self.program_nrc_gather["uNRCPositionOffset"] = self.nrc_position_offset
+                    self.program_nrc_gather["uNRCPositionScale"] = self.nrc_position_scale
+#                   self.program_nrc_gather["uNRCPositionScale"] = self.nrc_position_scale
+                if "uResolution" in self.program_nrc_gather:
+#               if "uResolution" in self.program_nrc_gather:
+                    self.program_nrc_gather["uResolution"] = (w, h)
+#                   self.program_nrc_gather["uResolution"] = (w, h)
+                if "uUseHdri" in self.program_nrc_gather:
+#               if "uUseHdri" in self.program_nrc_gather:
+                    self.program_nrc_gather["uUseHdri"] = self.use_hdri
+#                   self.program_nrc_gather["uUseHdri"] = self.use_hdri
+                # Same sky cloud layer and cloud noise as the shading pass: the training target sees the cloudy
+#               # Same sky cloud layer and cloud noise as the shading pass: the training target sees the cloudy
+                # sky and the media shadows the shading pass renders.
+#               # sky and the media shadows the shading pass renders.
+                self.upload_volumetric_uniforms(program=self.program_nrc_gather)
+#               self.upload_volumetric_uniforms(program=self.program_nrc_gather)
+                self.last_uploaded_nrc_gather_static = nrc_gather_static_key
+#               self.last_uploaded_nrc_gather_static = nrc_gather_static_key
+            if self.last_uploaded_nrc_gather_cam != cam_pos_tuple:
+#           if self.last_uploaded_nrc_gather_cam != cam_pos_tuple:
+                if "uCameraGlobalPosition" in self.program_nrc_gather:
+#               if "uCameraGlobalPosition" in self.program_nrc_gather:
+                    self.program_nrc_gather["uCameraGlobalPosition"] = cam_pos_tuple
+#                   self.program_nrc_gather["uCameraGlobalPosition"] = cam_pos_tuple
+                self.last_uploaded_nrc_gather_cam = cam_pos_tuple
+#               self.last_uploaded_nrc_gather_cam = cam_pos_tuple
             # The scene texture array comes from the same shader_resources as the shading pass. Without it
 #           # The scene texture array comes from the same shader_resources as the shading pass. Without it
             # the training target would be built from placeholder material scalars on every textured surface.
 #           # the training target would be built from placeholder material scalars on every textured surface.
-            if "uPointLightCount" in self.program_nrc_gather:
-#           if "uPointLightCount" in self.program_nrc_gather:
+            if "uPointLightCount" in self.program_nrc_gather and self.last_uploaded_lights_nrc_gather != packed_lights:
+#           if "uPointLightCount" in self.program_nrc_gather and self.last_uploaded_lights_nrc_gather != packed_lights:
                 self.program_nrc_gather["uPointLightCount"] = num_point_lights
 #               self.program_nrc_gather["uPointLightCount"] = num_point_lights
                 for i, (pos, color, r, prob, cdf) in enumerate(packed_lights):
@@ -2513,6 +2598,8 @@ class HybridRenderer:
 #                           self.program_nrc_gather[f"uPointLights[{i}].cdf"] = cdf
                             self.program_nrc_gather[f"uPointLights[{i}].pdf"] = prob
 #                           self.program_nrc_gather[f"uPointLights[{i}].pdf"] = prob
+                self.last_uploaded_lights_nrc_gather = packed_lights
+#               self.last_uploaded_lights_nrc_gather = packed_lights
 
             # 128 workgroups x 64 invocations = 8192 paths, and nrc_gather_cs.slang records at most one
 #           # 128 workgroups x 64 invocations = 8192 paths, and nrc_gather_cs.slang records at most one
@@ -2529,12 +2616,18 @@ class HybridRenderer:
 #           if "uTrainingStep" in self.program_nrc_train:
                 self.program_nrc_train["uTrainingStep"] = self.nrc_training_step
 #               self.program_nrc_train["uTrainingStep"] = self.nrc_training_step
-            if "uNRCPositionOffset" in self.program_nrc_train:
-#           if "uNRCPositionOffset" in self.program_nrc_train:
-                self.program_nrc_train["uNRCPositionOffset"] = self.nrc_position_offset
-#               self.program_nrc_train["uNRCPositionOffset"] = self.nrc_position_offset
-                self.program_nrc_train["uNRCPositionScale"] = self.nrc_position_scale
-#               self.program_nrc_train["uNRCPositionScale"] = self.nrc_position_scale
+            nrc_train_static_key: tuple[typing.Any, ...] = (self.nrc_position_offset, self.nrc_position_scale)
+#           nrc_train_static_key: tuple[typing.Any, ...] = (self.nrc_position_offset, self.nrc_position_scale)
+            if self.last_uploaded_nrc_train_static != nrc_train_static_key:
+#           if self.last_uploaded_nrc_train_static != nrc_train_static_key:
+                if "uNRCPositionOffset" in self.program_nrc_train:
+#               if "uNRCPositionOffset" in self.program_nrc_train:
+                    self.program_nrc_train["uNRCPositionOffset"] = self.nrc_position_offset
+#                   self.program_nrc_train["uNRCPositionOffset"] = self.nrc_position_offset
+                    self.program_nrc_train["uNRCPositionScale"] = self.nrc_position_scale
+#                   self.program_nrc_train["uNRCPositionScale"] = self.nrc_position_scale
+                self.last_uploaded_nrc_train_static = nrc_train_static_key
+#               self.last_uploaded_nrc_train_static = nrc_train_static_key
 
             self.program_nrc_train.run(command_encoder=command_encoder, resources=shader_resources, group_x=1, group_y=1, group_z=1)
 #           self.program_nrc_train.run(command_encoder=command_encoder, resources=shader_resources, group_x=1, group_y=1, group_z=1)
@@ -2552,8 +2645,6 @@ class HybridRenderer:
         shading_resources["textureAccum"] = texture_accum_target
 #       shading_resources["textureAccum"] = texture_accum_target
 
-        cam_pos_tuple: tuple[float, float, float] = (float(self.camera.look_from[0]), float(self.camera.look_from[1]), float(self.camera.look_from[2]))
-#       cam_pos_tuple: tuple[float, float, float] = (float(self.camera.look_from[0]), float(self.camera.look_from[1]), float(self.camera.look_from[2]))
         restir_active: bool = self.is_restir_enabled and num_point_lights > 0
 #       restir_active: bool = self.is_restir_enabled and num_point_lights > 0
         if restir_active:
@@ -2576,20 +2667,24 @@ class HybridRenderer:
 #           prev_lights: list[tuple[vec3f32, vec3f32, float, float, float]] = self.last_point_lights if self.last_point_lights is not None else packed_lights
             restir_reset: bool = self.is_scene_reset or (not self.was_restir_active) or (self.last_point_lights is None) or (len(prev_lights) != num_point_lights)
 #           restir_reset: bool = self.is_scene_reset or (not self.was_restir_active) or (self.last_point_lights is None) or (len(prev_lights) != num_point_lights)
-            self.program_restir_di["uPointLightCount"] = num_point_lights
-#           self.program_restir_di["uPointLightCount"] = num_point_lights
-            for i, (pos, color, r, prob, cdf) in enumerate(packed_lights):
-#           for i, (pos, color, r, prob, cdf) in enumerate(packed_lights):
-                self.program_restir_di[f"uPointLights[{i}].position"] = pos
-#               self.program_restir_di[f"uPointLights[{i}].position"] = pos
-                self.program_restir_di[f"uPointLights[{i}].color"] = color
-#               self.program_restir_di[f"uPointLights[{i}].color"] = color
-                self.program_restir_di[f"uPointLights[{i}].radius"] = r
-#               self.program_restir_di[f"uPointLights[{i}].radius"] = r
-                self.program_restir_di[f"uPointLights[{i}].cdf"] = cdf
-#               self.program_restir_di[f"uPointLights[{i}].cdf"] = cdf
-                self.program_restir_di[f"uPointLights[{i}].pdf"] = prob
-#               self.program_restir_di[f"uPointLights[{i}].pdf"] = prob
+            if self.last_uploaded_lights_restir != packed_lights:
+#           if self.last_uploaded_lights_restir != packed_lights:
+                self.program_restir_di["uPointLightCount"] = num_point_lights
+#               self.program_restir_di["uPointLightCount"] = num_point_lights
+                for i, (pos, color, r, prob, cdf) in enumerate(packed_lights):
+#               for i, (pos, color, r, prob, cdf) in enumerate(packed_lights):
+                    self.program_restir_di[f"uPointLights[{i}].position"] = pos
+#                   self.program_restir_di[f"uPointLights[{i}].position"] = pos
+                    self.program_restir_di[f"uPointLights[{i}].color"] = color
+#                   self.program_restir_di[f"uPointLights[{i}].color"] = color
+                    self.program_restir_di[f"uPointLights[{i}].radius"] = r
+#                   self.program_restir_di[f"uPointLights[{i}].radius"] = r
+                    self.program_restir_di[f"uPointLights[{i}].cdf"] = cdf
+#                   self.program_restir_di[f"uPointLights[{i}].cdf"] = cdf
+                    self.program_restir_di[f"uPointLights[{i}].pdf"] = prob
+#                   self.program_restir_di[f"uPointLights[{i}].pdf"] = prob
+                self.last_uploaded_lights_restir = packed_lights
+#               self.last_uploaded_lights_restir = packed_lights
             if self.last_uploaded_prev_point_lights != prev_lights:
 #           if self.last_uploaded_prev_point_lights != prev_lights:
                 self.program_restir_di["uPreviousPointLightCount"] = len(prev_lights)
@@ -2608,44 +2703,60 @@ class HybridRenderer:
 #                   self.program_restir_di[f"uPreviousPointLights[{i}].pdf"] = prob
                 self.last_uploaded_prev_point_lights = prev_lights
 #               self.last_uploaded_prev_point_lights = prev_lights
-            self.program_restir_di["uCameraGlobalPosition"] = cam_pos_tuple
-#           self.program_restir_di["uCameraGlobalPosition"] = cam_pos_tuple
+            restir_static_key: tuple[typing.Any, ...] = (w, h, float(tan_half_fovy))
+#           restir_static_key: tuple[typing.Any, ...] = (w, h, float(tan_half_fovy))
+            if self.last_uploaded_restir_static != restir_static_key:
+#           if self.last_uploaded_restir_static != restir_static_key:
+                self.program_restir_di["uResolution"] = (w, h)
+#               self.program_restir_di["uResolution"] = (w, h)
+                if "uRayConeTexelScale" in self.program_restir_di:
+#               if "uRayConeTexelScale" in self.program_restir_di:
+                    self.program_restir_di["uRayConeTexelScale"] = float((2.0 * float(tan_half_fovy) / float(max(h, 1))) * float(self.texture_array_size) * 0.25)
+#                   self.program_restir_di["uRayConeTexelScale"] = float((2.0 * float(tan_half_fovy) / float(max(h, 1))) * float(self.texture_array_size) * 0.25)
+                self.last_uploaded_restir_static = restir_static_key
+#               self.last_uploaded_restir_static = restir_static_key
+            restir_cam_key: tuple[typing.Any, ...] = (cam_pos_tuple, pixel_delta_u_tuple, pixel_delta_v_tuple, self.last_camera_position, self.last_pixel_delta_u, self.last_pixel_delta_v)
+#           restir_cam_key: tuple[typing.Any, ...] = (cam_pos_tuple, pixel_delta_u_tuple, pixel_delta_v_tuple, self.last_camera_position, self.last_pixel_delta_u, self.last_pixel_delta_v)
+            if self.last_uploaded_restir_cam != restir_cam_key:
+#           if self.last_uploaded_restir_cam != restir_cam_key:
+                self.program_restir_di["uCameraGlobalPosition"] = cam_pos_tuple
+#               self.program_restir_di["uCameraGlobalPosition"] = cam_pos_tuple
+                self.program_restir_di["uPixelDeltaU"] = pixel_delta_u_tuple
+#               self.program_restir_di["uPixelDeltaU"] = pixel_delta_u_tuple
+                self.program_restir_di["uPixelDeltaV"] = pixel_delta_v_tuple
+#               self.program_restir_di["uPixelDeltaV"] = pixel_delta_v_tuple
+                if self.last_camera_position is not None:
+#               if self.last_camera_position is not None:
+                    self.program_restir_di["uPreviousCameraPosition"] = self.last_camera_position
+#                   self.program_restir_di["uPreviousCameraPosition"] = self.last_camera_position
+                if self.last_pixel_delta_u is not None:
+#               if self.last_pixel_delta_u is not None:
+                    self.program_restir_di["uPreviousPixelDeltaU"] = self.last_pixel_delta_u
+#                   self.program_restir_di["uPreviousPixelDeltaU"] = self.last_pixel_delta_u
+                if self.last_pixel_delta_v is not None:
+#               if self.last_pixel_delta_v is not None:
+                    self.program_restir_di["uPreviousPixelDeltaV"] = self.last_pixel_delta_v
+#                   self.program_restir_di["uPreviousPixelDeltaV"] = self.last_pixel_delta_v
+                self.last_uploaded_restir_cam = restir_cam_key
+#               self.last_uploaded_restir_cam = restir_cam_key
             self.program_restir_di["uCurrentRayBase"] = current_ray_base_tuple
 #           self.program_restir_di["uCurrentRayBase"] = current_ray_base_tuple
-            self.program_restir_di["uPixelDeltaU"] = pixel_delta_u_tuple
-#           self.program_restir_di["uPixelDeltaU"] = pixel_delta_u_tuple
-            self.program_restir_di["uPixelDeltaV"] = pixel_delta_v_tuple
-#           self.program_restir_di["uPixelDeltaV"] = pixel_delta_v_tuple
-            self.program_restir_di["uResolution"] = (w, h)
-#           self.program_restir_di["uResolution"] = (w, h)
-            self.program_restir_di["uFrameCount"] = self.frame_count
-#           self.program_restir_di["uFrameCount"] = self.frame_count
+            if "uFrameCount" in self.program_restir_di:
+#           if "uFrameCount" in self.program_restir_di:
+                self.program_restir_di["uFrameCount"] = self.frame_count
+#               self.program_restir_di["uFrameCount"] = self.frame_count
             self.program_restir_di["uCacheFrameCounter"] = self.cache_frame_counter
 #           self.program_restir_di["uCacheFrameCounter"] = self.cache_frame_counter
             self.program_restir_di["uResetHistory"] = restir_reset
 #           self.program_restir_di["uResetHistory"] = restir_reset
-            self.program_restir_di["uRayConeTexelScale"] = float((2.0 * float(tan_half_fovy) / float(max(h, 1))) * float(self.texture_array_size) * 0.25)
-#           self.program_restir_di["uRayConeTexelScale"] = float((2.0 * float(tan_half_fovy) / float(max(h, 1))) * float(self.texture_array_size) * 0.25)
             if self.last_view_proj_matrix is not None:
 #           if self.last_view_proj_matrix is not None:
                 self.program_restir_di.write("uPreviousTransformViewProjection", self.last_view_proj_matrix.astype(dtype=np.float32).tobytes())
 #               self.program_restir_di.write("uPreviousTransformViewProjection", self.last_view_proj_matrix.astype(dtype=np.float32).tobytes())
-            if self.last_camera_position is not None:
-#           if self.last_camera_position is not None:
-                self.program_restir_di["uPreviousCameraPosition"] = self.last_camera_position
-#               self.program_restir_di["uPreviousCameraPosition"] = self.last_camera_position
             if self.last_ray_base is not None:
 #           if self.last_ray_base is not None:
                 self.program_restir_di["uPreviousRayBase"] = self.last_ray_base
 #               self.program_restir_di["uPreviousRayBase"] = self.last_ray_base
-            if self.last_pixel_delta_u is not None:
-#           if self.last_pixel_delta_u is not None:
-                self.program_restir_di["uPreviousPixelDeltaU"] = self.last_pixel_delta_u
-#               self.program_restir_di["uPreviousPixelDeltaU"] = self.last_pixel_delta_u
-            if self.last_pixel_delta_v is not None:
-#           if self.last_pixel_delta_v is not None:
-                self.program_restir_di["uPreviousPixelDeltaV"] = self.last_pixel_delta_v
-#               self.program_restir_di["uPreviousPixelDeltaV"] = self.last_pixel_delta_v
             self.program_restir_di.run(command_encoder=command_encoder, resources=shader_resources, group_x=restir_gx, group_y=restir_gy, group_z=1)
 #           self.program_restir_di.run(command_encoder=command_encoder, resources=shader_resources, group_x=restir_gx, group_y=restir_gy, group_z=1)
 

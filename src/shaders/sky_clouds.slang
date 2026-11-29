@@ -69,8 +69,8 @@
 //  public static const int SKY_CLOUD_PRIMARY_STEPS = 48;              // live march for directly visible sky
     public static const int SKY_CLOUD_BAKE_STEPS = 128;                // one-off bake, so it can afford many more
 //  public static const int SKY_CLOUD_BAKE_STEPS = 128;                // one-off bake, so it can afford many more
-    public static const int SKY_CLOUD_LIGHT_STEPS = 6;
-//  public static const int SKY_CLOUD_LIGHT_STEPS = 6;
+    public static const int SKY_CLOUD_LIGHT_STEPS = 5;
+//  public static const int SKY_CLOUD_LIGHT_STEPS = 5;
     public static const float SKY_CLOUD_LIGHT_FIRST_STEP = 80.0;       // metres, doubled every light-march step
 //  public static const float SKY_CLOUD_LIGHT_FIRST_STEP = 80.0;       // metres, doubled every light-march step
     public static const float SKY_CLOUD_TRANSMITTANCE_CUTOFF = 0.01;
@@ -182,8 +182,8 @@
 //  // integrate between one another instead of banding.
     public float4 marchSkyClouds(float3 rayDirection, int stepCount, float stepJitter) {
 //  public float4 marchSkyClouds(float3 rayDirection, int stepCount, float stepJitter) {
-        if (rayDirection.y <= 0.0 || uSkyCloudCoverage <= 0.0) {
-//      if (rayDirection.y <= 0.0 || uSkyCloudCoverage <= 0.0) {
+        if (rayDirection.y <= 0.0 || uSkyCloudCoverage <= 0.0 || uSkyCloudDensity <= 0.0) {
+//      if (rayDirection.y <= 0.0 || uSkyCloudCoverage <= 0.0 || uSkyCloudDensity <= 0.0) {
             return float4(0.0, 0.0, 0.0, 1.0);
 //          return float4(0.0, 0.0, 0.0, 1.0);
         }
@@ -265,6 +265,12 @@
 //              float3 lightSamplePosition = samplePosition + SKY_SUN_DIRECTION * (lightDistance + 0.5 * lightStepLength);
                 float lightHeightFraction = (length(lightSamplePosition + planetCentreToObserver) - SKY_PLANET_RADIUS - SKY_CLOUD_LAYER_BOTTOM) / (SKY_CLOUD_LAYER_TOP - SKY_CLOUD_LAYER_BOTTOM);
 //              float lightHeightFraction = (length(lightSamplePosition + planetCentreToObserver) - SKY_PLANET_RADIUS - SKY_CLOUD_LAYER_BOTTOM) / (SKY_CLOUD_LAYER_TOP - SKY_CLOUD_LAYER_BOTTOM);
+                if (lightHeightFraction >= 1.0) {
+//              if (lightHeightFraction >= 1.0) {
+                    break;
+//                  break;
+                }
+//              }
                 sunOpticalDepth += skyCloudDensity(lightSamplePosition, lightHeightFraction, false) * lightStepLength;
 //              sunOpticalDepth += skyCloudDensity(lightSamplePosition, lightHeightFraction, false) * lightStepLength;
                 lightDistance += lightStepLength;
@@ -278,8 +284,8 @@
 
             // Multiple-scattering approximation: each octave halves scattering, extinction and anisotropy.
 //          // Multiple-scattering approximation: each octave halves scattering, extinction and anisotropy.
-            float3 sunScattering = float3(0.0);
-//          float3 sunScattering = float3(0.0);
+            float sunScattering = 0.0;
+//          float sunScattering = 0.0;
             float octaveWeight = 1.0;
 //          float octaveWeight = 1.0;
             for (int octave = 0; octave < SKY_CLOUD_SCATTERING_OCTAVES; octave++) {
@@ -290,14 +296,16 @@
 //              octaveWeight *= 0.5;
             }
 //          }
-            // Powder term: darkens the sun-facing rims of thin, freshly entered cloud.
-//          // Powder term: darkens the sun-facing rims of thin, freshly entered cloud.
-            float powder = 1.0 - 0.35 * exp(-extinction * 2.0 * stepLength);
-//          float powder = 1.0 - 0.35 * exp(-extinction * 2.0 * stepLength);
+            // Powder term: darkens the sun-facing rims of thin cloud using step-invariant sun optical depth so
+//          // Powder term: darkens the sun-facing rims of thin cloud using step-invariant sun optical depth so
+            // live 48-step raymarching and the 128-step equirectangular bake converge to the same radiance.
+//          // live 48-step raymarching and the 128-step equirectangular bake converge to the same radiance.
+            float powder = 1.0 - 0.35 * exp(-sunOpticalDepth * 2.0);
+//          float powder = 1.0 - 0.35 * exp(-sunOpticalDepth * 2.0);
             float3 ambient = lerp(ambientBottom, ambientTop, clamp(heightFraction, 0.0, 1.0));
 //          float3 ambient = lerp(ambientBottom, ambientTop, clamp(heightFraction, 0.0, 1.0));
-            float3 sourceRadiance = SKY_CLOUD_SUN_RADIANCE * sunScattering * powder + ambient;
-//          float3 sourceRadiance = SKY_CLOUD_SUN_RADIANCE * sunScattering * powder + ambient;
+            float3 sourceRadiance = SKY_CLOUD_SUN_RADIANCE * (sunScattering * powder) + ambient;
+//          float3 sourceRadiance = SKY_CLOUD_SUN_RADIANCE * (sunScattering * powder) + ambient;
 
             // Energy-conserving integration of a constant source over the step (Hillaire 2016).
 //          // Energy-conserving integration of a constant source over the step (Hillaire 2016).
@@ -309,6 +317,8 @@
 //          transmittance *= stepTransmittance;
             if (transmittance < SKY_CLOUD_TRANSMITTANCE_CUTOFF) {
 //          if (transmittance < SKY_CLOUD_TRANSMITTANCE_CUTOFF) {
+                transmittance = 0.0;
+//              transmittance = 0.0;
                 break;
 //              break;
             }
