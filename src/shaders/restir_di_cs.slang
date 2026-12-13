@@ -206,16 +206,10 @@
 //          float disc = halfB * halfB - c;
             if (disc > 0.0) {
 //          if (disc > 0.0) {
-                float sq = sqrt(disc);
-//              float sq = sqrt(disc);
-                float t = -halfB - sq;
-//              float t = -halfB - sq;
-                if (t <= EPSILON_OFFSET) {
-//              if (t <= EPSILON_OFFSET) {
-                    t = -halfB + sq;
-//                  t = -halfB + sq;
-                }
-//              }
+                // Match intersectSphereLights: front-face entry hits only so interior origins are not occluded.
+//              // Match intersectSphereLights: front-face entry hits only so interior origins are not occluded.
+                float t = -halfB - sqrt(disc);
+//              float t = -halfB - sqrt(disc);
                 if (t > EPSILON_OFFSET && t < surfaceDistance) {
 //              if (t > EPSILON_OFFSET && t < surfaceDistance) {
                     return true;
@@ -397,6 +391,12 @@
 //          float2 surfaceTexcoord = float2(sampleGlobalNormal.w, sampleGlobalTangent.w);
             float2 scaledTexcoord = surfaceTexcoord * material.uvScale;
 //          float2 scaledTexcoord = surfaceTexcoord * material.uvScale;
+            // Match hybrid_shading_cs.slang: ray-cone LOD for ORM/normal maps and distance LOD for emissive maps
+//          // Match hybrid_shading_cs.slang: ray-cone LOD for ORM/normal maps and distance LOD for emissive maps
+            // so sharp emissive borders never bleed into adjacent pixels and both passes see identical surface properties.
+//          // so sharp emissive borders never bleed into adjacent pixels and both passes see identical surface properties.
+            float emissiveLodLevel = max(0.0, log2(max(hitDistance * 0.1, 1.0e-6)));
+//          float emissiveLodLevel = max(0.0, log2(max(hitDistance * 0.1, 1.0e-6)));
             float uvMaxScale = max(abs(material.uvScale.x), abs(material.uvScale.y));
 //          float uvMaxScale = max(abs(material.uvScale.x), abs(material.uvScale.y));
             float grazingFactor = max(abs(dot(geoNormal, viewDirection)), 0.25);
@@ -408,8 +408,8 @@
 
             if (material.emissive > 0.0 && material.textureIndexEmissive > -0.5) {
 //          if (material.emissive > 0.0 && material.textureIndexEmissive > -0.5) {
-                float3 emissionTex = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexEmissive), textureLodLevel).rgb;
-//              float3 emissionTex = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexEmissive), textureLodLevel).rgb;
+                float3 emissionTex = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexEmissive), emissiveLodLevel).rgb;
+//              float3 emissionTex = uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexEmissive), emissiveLodLevel).rgb;
                 if (emissionTex.r > 0.0 || emissionTex.g > 0.0 || emissionTex.b > 0.0) {
 //              if (emissionTex.r > 0.0 || emissionTex.g > 0.0 || emissionTex.b > 0.0) {
                     writeInvalidReservoir(pixelIndex);

@@ -209,6 +209,8 @@
 //  uniform int uVRTVisualize;
     uniform int2 uResolution;
 //  uniform int2 uResolution;
+    uniform float uRayConeTexelScale;
+//  uniform float uRayConeTexelScale;
     // The NRC input-domain normalisation (uNRCPositionOffset / uNRCPositionScale) and the workgroup-resident copy of
 //  // The NRC input-domain normalisation (uNRCPositionOffset / uNRCPositionScale) and the workgroup-resident copy of
     // the network's Exponential Moving Average weights belong to the imported neural_radiance_cache module.
@@ -1262,8 +1264,8 @@
 //  }
     // Stochastic Importance Sampling: chooses a secondary ray direction by first stochastically picking a lobe — Fresnel-weighted specular, diffuse, or transmission — then sampling that lobe according to its matching BSDF PDF: GGX half-vectors for specular reflection and refraction, a cosine-weighted hemisphere for diffuse. Concentrating samples where the integrand is large minimizes Monte Carlo variance. It also resolves Walter-style microfacet refraction with a total-internal-reflection fallback, returns the path throughput f·cos θ / pdf folded into a single attenuation, and flags delta (perfectly specular/transmissive) bounces so the integrator skips Next Event Estimation on them.
 //  // Stochastic Importance Sampling: chooses a secondary ray direction by first stochastically picking a lobe — Fresnel-weighted specular, diffuse, or transmission — then sampling that lobe according to its matching BSDF PDF: GGX half-vectors for specular reflection and refraction, a cosine-weighted hemisphere for diffuse. Concentrating samples where the integrand is large minimizes Monte Carlo variance. It also resolves Walter-style microfacet refraction with a total-internal-reflection fallback, returns the path throughput f·cos θ / pdf folded into a single attenuation, and flags delta (perfectly specular/transmissive) bounces so the integrator skips Next Event Estimation on them.
-    bool scatterPrincipled(Ray incomingRay, RayHitResult hitResult, Material material, float pathRoughnessFloor, out float3 outAlbedo, out float outRoughness, out float outMetallic, out float outTransmission, out float3 outShadingNormal, out float3 outEmission, out float3 outScatteredDirection, out float3 outAttenuation, out float outPdf, out bool outIsDelta) {
-//  bool scatterPrincipled(Ray incomingRay, RayHitResult hitResult, Material material, float pathRoughnessFloor, out float3 outAlbedo, out float outRoughness, out float outMetallic, out float outTransmission, out float3 outShadingNormal, out float3 outEmission, out float3 outScatteredDirection, out float3 outAttenuation, out float outPdf, out bool outIsDelta) {
+    bool scatterPrincipled(Ray incomingRay, RayHitResult hitResult, Material material, float pathRoughnessFloor, bool isPrimaryHit, out float3 outAlbedo, out float outRoughness, out float outMetallic, out float outTransmission, out float3 outShadingNormal, out float3 outEmission, out float3 outScatteredDirection, out float3 outAttenuation, out float outPdf, out bool outIsDelta) {
+//  bool scatterPrincipled(Ray incomingRay, RayHitResult hitResult, Material material, float pathRoughnessFloor, bool isPrimaryHit, out float3 outAlbedo, out float outRoughness, out float outMetallic, out float outTransmission, out float3 outShadingNormal, out float3 outEmission, out float3 outScatteredDirection, out float3 outAttenuation, out float outPdf, out bool outIsDelta) {
         outScatteredDirection = float3(0.0);
 //      outScatteredDirection = float3(0.0);
         outAttenuation = float3(0.0);
@@ -1292,8 +1294,26 @@
 
         // Texture Sampling (using textureLod for Compute Shader safety)
 //      // Texture Sampling (using textureLod for Compute Shader safety)
-        float textureLodLevel = max(0.0, log2(max(hitResult.hitDistance * 0.1, 1.0e-6)));
-//      float textureLodLevel = max(0.0, log2(max(hitResult.hitDistance * 0.1, 1.0e-6)));
+        // Primary hits match restir_di_cs.slang's ray-cone LOD for ORM/normal maps (keeping L2 cache hit rate high
+//      // Primary hits match restir_di_cs.slang's ray-cone LOD for ORM/normal maps (keeping L2 cache hit rate high
+        // and ReSTIR target/integrand surfaces aligned), while emissive maps stay sharp at the distance LOD.
+//      // and ReSTIR target/integrand surfaces aligned), while emissive maps stay sharp at the distance LOD.
+        float emissiveLodLevel = max(0.0, log2(max(hitResult.hitDistance * 0.1, 1.0e-6)));
+//      float emissiveLodLevel = max(0.0, log2(max(hitResult.hitDistance * 0.1, 1.0e-6)));
+        float textureLodLevel = emissiveLodLevel;
+//      float textureLodLevel = emissiveLodLevel;
+        if (isPrimaryHit && uRayConeTexelScale > 0.0) {
+//      if (isPrimaryHit && uRayConeTexelScale > 0.0) {
+            float uvMaxScale = max(abs(material.uvScale.x), abs(material.uvScale.y));
+//          float uvMaxScale = max(abs(material.uvScale.x), abs(material.uvScale.y));
+            float grazingFactor = max(abs(dot(hitResult.hitSurfaceNormal, -incomingRay.direction)), 0.25);
+//          float grazingFactor = max(abs(dot(hitResult.hitSurfaceNormal, -incomingRay.direction)), 0.25);
+            float texelFootprint = (hitResult.hitDistance * uRayConeTexelScale * uvMaxScale) / grazingFactor;
+//          float texelFootprint = (hitResult.hitDistance * uRayConeTexelScale * uvMaxScale) / grazingFactor;
+            textureLodLevel = clamp(log2(max(texelFootprint, 1.0)), 0.0, 6.0);
+//          textureLodLevel = clamp(log2(max(texelFootprint, 1.0)), 0.0, 6.0);
+        }
+//      }
         float2 scaledTexcoord = hitResult.hitSurfaceTexcoord * material.uvScale;
 //      float2 scaledTexcoord = hitResult.hitSurfaceTexcoord * material.uvScale;
 
@@ -1376,8 +1396,8 @@
 //      if (material.textureIndexEmissive > -0.5) {
             // Emissive is stored sRGB-encoded in 8-bit; decode to linear here
 //          // Emissive is stored sRGB-encoded in 8-bit; decode to linear here
-            outEmission = material.emissive * pow(uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexEmissive), textureLodLevel).rgb, float3(2.2));
-//          outEmission = material.emissive * pow(uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexEmissive), textureLodLevel).rgb, float3(2.2));
+            outEmission = material.emissive * pow(uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexEmissive), emissiveLodLevel).rgb, float3(2.2));
+//          outEmission = material.emissive * pow(uSceneTextureArray.SampleLevel(float3(scaledTexcoord, material.textureIndexEmissive), emissiveLodLevel).rgb, float3(2.2));
         } else {
 //      } else {
             outEmission = material.emissive * albedo;
@@ -1480,12 +1500,14 @@
         outShadingNormal = shadingNormal;
 //      outShadingNormal = shadingNormal;
 
-        // Schlick's fresnel approximation at incident angle
-//      // Schlick's fresnel approximation at incident angle
+        // Schlick's fresnel approximation (uses transmitted angle / 1.0 TIR when exiting a denser dielectric)
+//      // Schlick's fresnel approximation (uses transmitted angle / 1.0 TIR when exiting a denser dielectric)
+        float exitingIor = (!hitResult.isFrontFaceHit && material.transmission > 0.0) ? material.ior : 0.0;
+//      float exitingIor = (!hitResult.isFrontFaceHit && material.transmission > 0.0) ? material.ior : 0.0;
         float cosIncidentAngle = clamp(dot(-incomingRay.direction, shadingNormal), 0.0, 1.0);
 //      float cosIncidentAngle = clamp(dot(-incomingRay.direction, shadingNormal), 0.0, 1.0);
-        float3 fresnelReflectance = schlickFresnel(cosIncidentAngle, reflectanceAtNormalIncidence);
-//      float3 fresnelReflectance = schlickFresnel(cosIncidentAngle, reflectanceAtNormalIncidence);
+        float3 fresnelReflectance = evalDielectricFresnel(cosIncidentAngle, reflectanceAtNormalIncidence, exitingIor);
+//      float3 fresnelReflectance = evalDielectricFresnel(cosIncidentAngle, reflectanceAtNormalIncidence, exitingIor);
         // Use average fresnel for importance sampling probability
 //      // Use average fresnel for importance sampling probability
         float averageFresnel = (fresnelReflectance.r + fresnelReflectance.g + fresnelReflectance.b) / 3.0;
@@ -1496,10 +1518,18 @@
 
         // --- PATH A: METALLIC REFLECTION ---
 //      // --- PATH A: METALLIC REFLECTION ---
-        // Clamp specular probability to minimum 15% to eliminate dielectric fireflies caused by extremely low 1/PDF divisions
-//      // Clamp specular probability to minimum 15% to eliminate dielectric fireflies caused by extremely low 1/PDF divisions
+        // Clamp specular probability to minimum 15% to eliminate dielectric fireflies caused by extremely low 1/PDF divisions;
+//      // Clamp specular probability to minimum 15% to eliminate dielectric fireflies caused by extremely low 1/PDF divisions;
+        // cap exiting-dielectric probability at 95% so rough microfacets below the critical angle still reach refraction.
+//      // cap exiting-dielectric probability at 95% so rough microfacets below the critical angle still reach refraction.
         float specularSelectionProbability = max(lerp(averageFresnel, 1.0, metallic), 0.15);
 //      float specularSelectionProbability = max(lerp(averageFresnel, 1.0, metallic), 0.15);
+        if (exitingIor > 1.0 && metallic < 1.0) {
+//      if (exitingIor > 1.0 && metallic < 1.0) {
+            specularSelectionProbability = min(specularSelectionProbability, 0.95);
+//          specularSelectionProbability = min(specularSelectionProbability, 0.95);
+        }
+//      }
 
         if (randomLobeSelector < specularSelectionProbability) {
 //      if (randomLobeSelector < specularSelectionProbability) {
@@ -1526,8 +1556,8 @@
 //          outScatteredDirection = specularReflectedDirection;
             float pdfValue;
 //          float pdfValue;
-            float3 bsdfValue = evalPrincipledBSDFAndPDF(incomingRay.direction, specularReflectedDirection, shadingNormal, albedo, roughness, metallic, material.transmission, pdfValue);
-//          float3 bsdfValue = evalPrincipledBSDFAndPDF(incomingRay.direction, specularReflectedDirection, shadingNormal, albedo, roughness, metallic, material.transmission, pdfValue);
+            float3 bsdfValue = evalPrincipledBSDFAndPDF(incomingRay.direction, specularReflectedDirection, shadingNormal, albedo, roughness, metallic, material.transmission, pdfValue, exitingIor);
+//          float3 bsdfValue = evalPrincipledBSDFAndPDF(incomingRay.direction, specularReflectedDirection, shadingNormal, albedo, roughness, metallic, material.transmission, pdfValue, exitingIor);
             float cosOutgoingAngle = max(dot(shadingNormal, specularReflectedDirection), 0.0);
 //          float cosOutgoingAngle = max(dot(shadingNormal, specularReflectedDirection), 0.0);
             outAttenuation = bsdfValue * cosOutgoingAngle / max(pdfValue, EPSILON_MATH);
@@ -1577,22 +1607,24 @@
                 // When [ sinTransmittedAngleSquared <= 1.0 ] then Refraction happened else Total Internal Reflection happened
 //              // When [ sinTransmittedAngleSquared <= 1.0 ] then Refraction happened else Total Internal Reflection happened
 
-                // Fresnel evaluated at the sampled microfacet angle: when exiting the denser medium (eta > 1)
-//              // Fresnel evaluated at the sampled microfacet angle: when exiting the denser medium (eta > 1)
-                // without TIR, Schlick's approximation uses the transmitted angle in the rarer medium so
-//              // without TIR, Schlick's approximation uses the transmitted angle in the rarer medium so
-                // reflectance rises smoothly to 1.0 as the critical angle is approached.
-//              // reflectance rises smoothly to 1.0 as the critical angle is approached.
-                float fresnelCosAngle = cosIncidentAngleMicro;
-//              float fresnelCosAngle = cosIncidentAngleMicro;
-                if (!hitResult.isFrontFaceHit && sinTransmittedAngleSquared <= 1.0) {
-//              if (!hitResult.isFrontFaceHit && sinTransmittedAngleSquared <= 1.0) {
-                    fresnelCosAngle = sqrt(max(0.0, 1.0 - sinTransmittedAngleSquared));
-//                  fresnelCosAngle = sqrt(max(0.0, 1.0 - sinTransmittedAngleSquared));
+                // Fresnel matches Path A's evalDielectricFresnel so Path A + Path B conserve energy across all angles:
+//              // Fresnel matches Path A's evalDielectricFresnel so Path A + Path B conserve energy across all angles:
+                // below the critical angle Path A reflects F(theta_t) and Path B transmits (1 - F(theta_t));
+//              // below the critical angle Path A reflects F(theta_t) and Path B transmits (1 - F(theta_t));
+                // above the critical angle (TIR) Path A already carries 100% reflection (F = 1), so Path B terminates.
+//              // above the critical angle (TIR) Path A already carries 100% reflection (F = 1), so Path B terminates.
+                if (sinTransmittedAngleSquared > 1.0) {
+//              if (sinTransmittedAngleSquared > 1.0) {
+                    if (exitingIor > 1.0) {
+//                  if (exitingIor > 1.0) {
+                        return false;
+//                      return false;
+                    }
+//                  }
                 }
 //              }
-                float3 microfacetFresnel = schlickFresnel(fresnelCosAngle, reflectanceAtNormalIncidence);
-//              float3 microfacetFresnel = schlickFresnel(fresnelCosAngle, reflectanceAtNormalIncidence);
+                float3 microfacetFresnel = evalDielectricFresnel(cosIncidentAngleMicro, reflectanceAtNormalIncidence, exitingIor);
+//              float3 microfacetFresnel = evalDielectricFresnel(cosIncidentAngleMicro, reflectanceAtNormalIncidence, exitingIor);
 
                 // NDF-sampled microfacet weight: G * |V.Hm| / (|N.V| * |N.Hm|), with the same Smith
 //              // NDF-sampled microfacet weight: G * |V.Hm| / (|N.V| * |N.Hm|), with the same Smith
@@ -1698,8 +1730,8 @@
 //              outScatteredDirection = diffuseDirection;
                 float pdfValue;
 //              float pdfValue;
-                float3 bsdfValue = evalPrincipledBSDFAndPDF(incomingRay.direction, diffuseDirection, shadingNormal, albedo, roughness, metallic, material.transmission, pdfValue);
-//              float3 bsdfValue = evalPrincipledBSDFAndPDF(incomingRay.direction, diffuseDirection, shadingNormal, albedo, roughness, metallic, material.transmission, pdfValue);
+                float3 bsdfValue = evalPrincipledBSDFAndPDF(incomingRay.direction, diffuseDirection, shadingNormal, albedo, roughness, metallic, material.transmission, pdfValue, exitingIor);
+//              float3 bsdfValue = evalPrincipledBSDFAndPDF(incomingRay.direction, diffuseDirection, shadingNormal, albedo, roughness, metallic, material.transmission, pdfValue, exitingIor);
                 float cosOutgoingAngle = max(dot(shadingNormal, diffuseDirection), 0.0);
 //              float cosOutgoingAngle = max(dot(shadingNormal, diffuseDirection), 0.0);
                 outAttenuation = bsdfValue * cosOutgoingAngle / max(pdfValue, EPSILON_MATH);
@@ -1747,14 +1779,12 @@
 //          float discriminant = halfBCoefficient * halfBCoefficient - centerDistanceTerm;
             if (discriminant > 0.0) {
 //          if (discriminant > 0.0) {
+                // Only accept front-face entry hits: falling back to the far exit root when a ray starts
+//              // Only accept front-face entry hits: falling back to the far exit root when a ray starts
+                // inside a sphere light swallows bounces from overlapping geometry and blinds the camera.
+//              // inside a sphere light swallows bounces from overlapping geometry and blinds the camera.
                 float rootDistance = -halfBCoefficient - sqrt(discriminant);
 //              float rootDistance = -halfBCoefficient - sqrt(discriminant);
-                if (rootDistance <= EPSILON_OFFSET) {
-//              if (rootDistance <= EPSILON_OFFSET) {
-                    rootDistance = -halfBCoefficient + sqrt(discriminant);
-//                  rootDistance = -halfBCoefficient + sqrt(discriminant);
-                }
-//              }
                 if (rootDistance > EPSILON_OFFSET && rootDistance < closestLightHit.distanceToHit) {
 //              if (rootDistance > EPSILON_OFFSET && rootDistance < closestLightHit.distanceToHit) {
                     closestLightHit.distanceToHit = rootDistance;
@@ -2428,8 +2458,8 @@
             bool scatterIsDelta;
 //          bool scatterIsDelta;
 
-            bool isScattered = scatterPrincipled(currentRay, rayHitResult, material, (depth > 0) ? pathRoughness : 0.0, albedo, roughness, metallic, transmission, shadingNormal, emission, scatteredDirection, scatterAttenuation, scatterPdf, scatterIsDelta);
-//          bool isScattered = scatterPrincipled(currentRay, rayHitResult, material, (depth > 0) ? pathRoughness : 0.0, albedo, roughness, metallic, transmission, shadingNormal, emission, scatteredDirection, scatterAttenuation, scatterPdf, scatterIsDelta);
+            bool isScattered = scatterPrincipled(currentRay, rayHitResult, material, (depth > 0) ? pathRoughness : 0.0, depth == 0, albedo, roughness, metallic, transmission, shadingNormal, emission, scatteredDirection, scatterAttenuation, scatterPdf, scatterIsDelta);
+//          bool isScattered = scatterPrincipled(currentRay, rayHitResult, material, (depth > 0) ? pathRoughness : 0.0, depth == 0, albedo, roughness, metallic, transmission, shadingNormal, emission, scatteredDirection, scatterAttenuation, scatterPdf, scatterIsDelta);
 
             accumulatedColor += attenuation * emission;
 //          accumulatedColor += attenuation * emission;
@@ -2467,64 +2497,68 @@
 //              uint pixelIndex = uint(pixelCoordinates.y * uResolution.x + pixelCoordinates.x);
                 Reservoir resolvedReservoir = sampleReservoirs[pixelIndex];
 //              Reservoir resolvedReservoir = sampleReservoirs[pixelIndex];
-                int finalLightIdx = unpackReservoirLightIndex(resolvedReservoir.light_and_count);
-//              int finalLightIdx = unpackReservoirLightIndex(resolvedReservoir.light_and_count);
-                float finalContributionWeight = resolvedReservoir.contribution_weight;
-//              float finalContributionWeight = resolvedReservoir.contribution_weight;
-                if (finalLightIdx >= 0 && finalContributionWeight > 0.0) {
-//              if (finalLightIdx >= 0 && finalContributionWeight > 0.0) {
-                    float3 finalLightNormal = unpackOctSnorm16x2(resolvedReservoir.packed_light_normal);
-//                  float3 finalLightNormal = unpackOctSnorm16x2(resolvedReservoir.packed_light_normal);
-                    ReSTIRSurface primarySurface = buildReSTIRSurface(hitPoint, shadingNormal, rayHitResult.hitSurfaceNormal, -currentRay.direction, albedo, roughness, metallic);
-//                  ReSTIRSurface primarySurface = buildReSTIRSurface(hitPoint, shadingNormal, rayHitResult.hitSurfaceNormal, -currentRay.direction, albedo, roughness, metallic);
-                    float3 lightDirection;
-//                  float3 lightDirection;
-                    float distanceToLight;
-//                  float distanceToLight;
-                    float3 unshadowedIntegrand = evaluateReSTIRSurfaceIntegrand(primarySurface, finalLightIdx, finalLightNormal, lightDirection, distanceToLight);
-//                  float3 unshadowedIntegrand = evaluateReSTIRSurfaceIntegrand(primarySurface, finalLightIdx, finalLightNormal, lightDirection, distanceToLight);
-                    if (distanceToLight > EPSILON_OFFSET && any(unshadowedIntegrand > float3(0.0))) {
-//                  if (distanceToLight > EPSILON_OFFSET && any(unshadowedIntegrand > float3(0.0))) {
-                        Ray shadowRay;
-//                      Ray shadowRay;
-                        shadowRay.origin = hitPoint;
-//                      shadowRay.origin = hitPoint;
-                        shadowRay.direction = lightDirection;
-//                      shadowRay.direction = lightDirection;
-                        Interval shadowInterval;
-//                      Interval shadowInterval;
-                        shadowInterval.min = EPSILON_OFFSET;
-//                      shadowInterval.min = EPSILON_OFFSET;
-                        shadowInterval.max = distanceToLight - EPSILON_OFFSET;
-//                      shadowInterval.max = distanceToLight - EPSILON_OFFSET;
-                        if (!traverseBVHAnyHit(shadowRay, shadowInterval)) {
-//                      if (!traverseBVHAnyHit(shadowRay, shadowInterval)) {
-                            float3 directLight = unshadowedIntegrand * finalContributionWeight;
-//                          float3 directLight = unshadowedIntegrand * finalContributionWeight;
-                            directLight *= estimateMediumTransmittance<ShadingRandom>(hitPoint, lightDirection, distanceToLight);
-//                          directLight *= estimateMediumTransmittance<ShadingRandom>(hitPoint, lightDirection, distanceToLight);
-                            if (any(isnan(directLight)) || any(isinf(directLight))) {
-//                          if (any(isnan(directLight)) || any(isinf(directLight))) {
-                                directLight = float3(0.0);
-//                              directLight = float3(0.0);
-                            } else {
-//                          } else {
-                                directLight = clamp(directLight, float3(0.0), float3(NEE_DIRECT_LIGHT_CLAMP));
-//                              directLight = clamp(directLight, float3(0.0), float3(NEE_DIRECT_LIGHT_CLAMP));
+                if (resolvedReservoir.surface_depth > 0.0) {
+//              if (resolvedReservoir.surface_depth > 0.0) {
+                    int finalLightIdx = unpackReservoirLightIndex(resolvedReservoir.light_and_count);
+//                  int finalLightIdx = unpackReservoirLightIndex(resolvedReservoir.light_and_count);
+                    float finalContributionWeight = resolvedReservoir.contribution_weight;
+//                  float finalContributionWeight = resolvedReservoir.contribution_weight;
+                    if (finalLightIdx >= 0 && finalContributionWeight > 0.0) {
+//                  if (finalLightIdx >= 0 && finalContributionWeight > 0.0) {
+                        float3 finalLightNormal = unpackOctSnorm16x2(resolvedReservoir.packed_light_normal);
+//                      float3 finalLightNormal = unpackOctSnorm16x2(resolvedReservoir.packed_light_normal);
+                        ReSTIRSurface primarySurface = buildReSTIRSurface(hitPoint, shadingNormal, rayHitResult.hitSurfaceNormal, -currentRay.direction, albedo, roughness, metallic);
+//                      ReSTIRSurface primarySurface = buildReSTIRSurface(hitPoint, shadingNormal, rayHitResult.hitSurfaceNormal, -currentRay.direction, albedo, roughness, metallic);
+                        float3 lightDirection;
+//                      float3 lightDirection;
+                        float distanceToLight;
+//                      float distanceToLight;
+                        float3 unshadowedIntegrand = evaluateReSTIRSurfaceIntegrand(primarySurface, finalLightIdx, finalLightNormal, lightDirection, distanceToLight);
+//                      float3 unshadowedIntegrand = evaluateReSTIRSurfaceIntegrand(primarySurface, finalLightIdx, finalLightNormal, lightDirection, distanceToLight);
+                        if (distanceToLight > EPSILON_OFFSET && any(unshadowedIntegrand > float3(0.0))) {
+//                      if (distanceToLight > EPSILON_OFFSET && any(unshadowedIntegrand > float3(0.0))) {
+                            Ray shadowRay;
+//                          Ray shadowRay;
+                            shadowRay.origin = hitPoint;
+//                          shadowRay.origin = hitPoint;
+                            shadowRay.direction = lightDirection;
+//                          shadowRay.direction = lightDirection;
+                            Interval shadowInterval;
+//                          Interval shadowInterval;
+                            shadowInterval.min = EPSILON_OFFSET;
+//                          shadowInterval.min = EPSILON_OFFSET;
+                            shadowInterval.max = distanceToLight - EPSILON_OFFSET;
+//                          shadowInterval.max = distanceToLight - EPSILON_OFFSET;
+                            if (!traverseBVHAnyHit(shadowRay, shadowInterval)) {
+//                          if (!traverseBVHAnyHit(shadowRay, shadowInterval)) {
+                                float3 directLight = unshadowedIntegrand * finalContributionWeight;
+//                              float3 directLight = unshadowedIntegrand * finalContributionWeight;
+                                directLight *= estimateMediumTransmittance<ShadingRandom>(hitPoint, lightDirection, distanceToLight);
+//                              directLight *= estimateMediumTransmittance<ShadingRandom>(hitPoint, lightDirection, distanceToLight);
+                                if (any(isnan(directLight)) || any(isinf(directLight))) {
+//                              if (any(isnan(directLight)) || any(isinf(directLight))) {
+                                    directLight = float3(0.0);
+//                                  directLight = float3(0.0);
+                                } else {
+//                              } else {
+                                    directLight = clamp(directLight, float3(0.0), float3(NEE_DIRECT_LIGHT_CLAMP));
+//                                  directLight = clamp(directLight, float3(0.0), float3(NEE_DIRECT_LIGHT_CLAMP));
+                                }
+//                              }
+                                accumulatedColor += attenuation * directLight;
+//                              accumulatedColor += attenuation * directLight;
+                                bounceDirectRadiance += directLight;
+//                              bounceDirectRadiance += directLight;
                             }
 //                          }
-                            accumulatedColor += attenuation * directLight;
-//                          accumulatedColor += attenuation * directLight;
-                            bounceDirectRadiance += directLight;
-//                          bounceDirectRadiance += directLight;
                         }
 //                      }
                     }
 //                  }
+                    skipNEE = true;
+//                  skipNEE = true;
                 }
 //              }
-                skipNEE = true;
-//              skipNEE = true;
             }
 //          }
 
@@ -2573,8 +2607,12 @@
 //              float lightPdf = uPointLights[selectedLightIndex].pdf;
                 // Sample only the hemisphere of the light sphere facing the shading point to halve wasted (culled) samples
 //              // Sample only the hemisphere of the light sphere facing the shading point to halve wasted (culled) samples
-                float3 lightToSurfaceDirection = normalize(hitPoint - lightPosition);
-//              float3 lightToSurfaceDirection = normalize(hitPoint - lightPosition);
+                float3 lightToSurfaceOffset = hitPoint - lightPosition;
+//              float3 lightToSurfaceOffset = hitPoint - lightPosition;
+                float lightToSurfaceLenSq = dot(lightToSurfaceOffset, lightToSurfaceOffset);
+//              float lightToSurfaceLenSq = dot(lightToSurfaceOffset, lightToSurfaceOffset);
+                float3 lightToSurfaceDirection = (lightToSurfaceLenSq > 1.0e-12) ? (lightToSurfaceOffset * rsqrt(lightToSurfaceLenSq)) : float3(0.0, 1.0, 0.0);
+//              float3 lightToSurfaceDirection = (lightToSurfaceLenSq > 1.0e-12) ? (lightToSurfaceOffset * rsqrt(lightToSurfaceLenSq)) : float3(0.0, 1.0, 0.0);
                 float3 lightSampleNormal = randomUnitVector();
 //              float3 lightSampleNormal = randomUnitVector();
                 if (dot(lightSampleNormal, lightToSurfaceDirection) < 0.0) lightSampleNormal = -lightSampleNormal;
@@ -2582,28 +2620,28 @@
                 float3 sampledLightPoint = lightPosition + lightSampleNormal * lightRadius;
 //              float3 sampledLightPoint = lightPosition + lightSampleNormal * lightRadius;
 
-                float3 shadowRayDirection = sampledLightPoint - hitPoint;
-//              float3 shadowRayDirection = sampledLightPoint - hitPoint;
-                float actualDistanceToLight = length(shadowRayDirection);
-//              float actualDistanceToLight = length(shadowRayDirection);
+                float3 shadowRayOffset = sampledLightPoint - hitPoint;
+//              float3 shadowRayOffset = sampledLightPoint - hitPoint;
+                float actualDistanceToLight = length(shadowRayOffset);
+//              float actualDistanceToLight = length(shadowRayOffset);
                 // Clamp to slightly above the light's radius to prevent division-by-zero singularities
 //              // Clamp to slightly above the light's radius to prevent division-by-zero singularities
                 float clampedDistanceToLight = max(actualDistanceToLight, lightRadius + 0.05);
 //              float clampedDistanceToLight = max(actualDistanceToLight, lightRadius + 0.05);
-                shadowRayDirection = normalize(shadowRayDirection);
-//              shadowRayDirection = normalize(shadowRayDirection);
+                float3 shadowRayDirection = (actualDistanceToLight > 1.0e-6) ? (shadowRayOffset / actualDistanceToLight) : float3(0.0, 1.0, 0.0);
+//              float3 shadowRayDirection = (actualDistanceToLight > 1.0e-6) ? (shadowRayOffset / actualDistanceToLight) : float3(0.0, 1.0, 0.0);
 
                 float cosSurfaceAngle = max(0.0, dot(shadingNormal, shadowRayDirection));
 //              float cosSurfaceAngle = max(0.0, dot(shadingNormal, shadowRayDirection));
-                float3 sampledLightNormal = normalize(sampledLightPoint - lightPosition);
-//              float3 sampledLightNormal = normalize(sampledLightPoint - lightPosition);
+                float3 sampledLightNormal = lightSampleNormal;
+//              float3 sampledLightNormal = lightSampleNormal;
                 // Removed clamp to correctly cull occluded samples
 //              // Removed clamp to correctly cull occluded samples
                 float cosLightAngle = dot(sampledLightNormal, -shadowRayDirection);
 //              float cosLightAngle = dot(sampledLightNormal, -shadowRayDirection);
 
-                if (cosSurfaceAngle > 0.0 && cosLightAngle > 0.0 && dot(rayHitResult.hitSurfaceNormal, shadowRayDirection) > 0.0) {
-//              if (cosSurfaceAngle > 0.0 && cosLightAngle > 0.0 && dot(rayHitResult.hitSurfaceNormal, shadowRayDirection) > 0.0) {
+                if (lightRadius > 0.0 && actualDistanceToLight > EPSILON_OFFSET && cosSurfaceAngle > 0.0 && cosLightAngle > 0.0 && dot(rayHitResult.hitSurfaceNormal, shadowRayDirection) > 0.0) {
+//              if (lightRadius > 0.0 && actualDistanceToLight > EPSILON_OFFSET && cosSurfaceAngle > 0.0 && cosLightAngle > 0.0 && dot(rayHitResult.hitSurfaceNormal, shadowRayDirection) > 0.0) {
                     cosLightAngle = max(cosLightAngle, 1.0e-5);
 //                  cosLightAngle = max(cosLightAngle, 1.0e-5);
                     Ray shadowRay;
@@ -2635,8 +2673,10 @@
 //                      // Single fused evaluation supplies both the MIS counter-pdf and the BSDF value
                         float brdfPdfSolidAngle;
 //                      float brdfPdfSolidAngle;
-                        float3 bsdfValue = evalPrincipledBSDFAndPDF(currentRay.direction, shadowRayDirection, shadingNormal, albedo, roughness, metallic, transmission, brdfPdfSolidAngle);
-//                      float3 bsdfValue = evalPrincipledBSDFAndPDF(currentRay.direction, shadowRayDirection, shadingNormal, albedo, roughness, metallic, transmission, brdfPdfSolidAngle);
+                        float neeExitingIor = (!rayHitResult.isFrontFaceHit && transmission > 0.0) ? material.ior : 0.0;
+//                      float neeExitingIor = (!rayHitResult.isFrontFaceHit && transmission > 0.0) ? material.ior : 0.0;
+                        float3 bsdfValue = evalPrincipledBSDFAndPDF(currentRay.direction, shadowRayDirection, shadingNormal, albedo, roughness, metallic, transmission, brdfPdfSolidAngle, neeExitingIor);
+//                      float3 bsdfValue = evalPrincipledBSDFAndPDF(currentRay.direction, shadowRayDirection, shadingNormal, albedo, roughness, metallic, transmission, brdfPdfSolidAngle, neeExitingIor);
 
                         // Scale by max PDF before squaring so large specular/light PDFs never overflow fp32.
 //                      // Scale by max PDF before squaring so large specular/light PDFs never overflow fp32.

@@ -159,8 +159,8 @@
 //          float quadraticC = dot(localOrigin, localOrigin) - 1.0;
             float discriminant = quadraticHalfB * quadraticHalfB - quadraticA * quadraticC;
 //          float discriminant = quadraticHalfB * quadraticHalfB - quadraticA * quadraticC;
-            if (discriminant <= 0.0) {
-//          if (discriminant <= 0.0) {
+            if (quadraticA <= 1.0e-12 || discriminant <= 0.0) {
+//          if (quadraticA <= 1.0e-12 || discriminant <= 0.0) {
                 return false;
 //              return false;
             }

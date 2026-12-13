@@ -104,6 +104,8 @@ class HybridRenderer:
 #   unorm8_to_float_lut: npt.NDArray[np.float32] = np.arange(256, dtype=np.float32) / 255.0
     srgb8_to_linear_lut: npt.NDArray[np.float32] = np.power(np.arange(256, dtype=np.float32) / 255.0, 2.2)
 #   srgb8_to_linear_lut: npt.NDArray[np.float32] = np.power(np.arange(256, dtype=np.float32) / 255.0, 2.2)
+    linear_to_srgb8_lut: npt.NDArray[np.uint8] = (np.power(np.arange(16385, dtype=np.float32) / 16384.0, 1.0 / 2.2) * 255.0 + 0.5).astype(np.uint8)
+#   linear_to_srgb8_lut: npt.NDArray[np.uint8] = (np.power(np.arange(16385, dtype=np.float32) / 16384.0, 1.0 / 2.2) * 255.0 + 0.5).astype(np.uint8)
     # Worker threads preparing texture array layers (see upload_pending_textures).
 #   # Worker threads preparing texture array layers (see upload_pending_textures).
     texture_worker_count: int = 4
@@ -1086,10 +1088,10 @@ class HybridRenderer:
         )
 #       )
 
-    def _load_data_channel(self, path: pl.Path) -> npt.NDArray[np.float32] | None:
-#   def _load_data_channel(self, path: pl.Path) -> npt.NDArray[np.float32] | None:
-        # Loads a single-channel linear data map, returns it resized to the array size in [0, 1].
-#       # Loads a single-channel linear data map, returns it resized to the array size in [0, 1].
+    def _load_data_channel(self, path: pl.Path) -> npt.NDArray[np.uint8] | None:
+#   def _load_data_channel(self, path: pl.Path) -> npt.NDArray[np.uint8] | None:
+        # Loads a single-channel linear data map and returns it resized to the array size as uint8.
+#       # Loads a single-channel linear data map and returns it resized to the array size as uint8.
         loaded_data = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
 #       loaded_data = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
         if loaded_data is None:
@@ -1104,34 +1106,35 @@ class HybridRenderer:
         channel = loaded_data if len(loaded_data.shape) == 2 else loaded_data[..., 2]
 #       channel = loaded_data if len(loaded_data.shape) == 2 else loaded_data[..., 2]
 
-        channel_float: npt.NDArray[np.float32]
-#       channel_float: npt.NDArray[np.float32]
-        if channel.dtype == np.uint8:
-#       if channel.dtype == np.uint8:
-            channel_float = channel.astype(dtype=np.float32) / 255.0
-#           channel_float = channel.astype(dtype=np.float32) / 255.0
-        elif channel.dtype == np.uint16:
-#       elif channel.dtype == np.uint16:
-            channel_float = channel.astype(dtype=np.float32) / 65535.0
-#           channel_float = channel.astype(dtype=np.float32) / 65535.0
-        else:
-#       else:
-            channel_float = channel.astype(dtype=np.float32)
-#           channel_float = channel.astype(dtype=np.float32)
-
-        if channel_float.shape[0] != self.texture_array_size or channel_float.shape[1] != self.texture_array_size:
-#       if channel_float.shape[0] != self.texture_array_size or channel_float.shape[1] != self.texture_array_size:
-            src_height, src_width = channel_float.shape[:2]
-#           src_height, src_width = channel_float.shape[:2]
+        needs_resize: bool = channel.shape[0] != self.texture_array_size or channel.shape[1] != self.texture_array_size
+#       needs_resize: bool = channel.shape[0] != self.texture_array_size or channel.shape[1] != self.texture_array_size
+        if needs_resize:
+#       if needs_resize:
+            src_height, src_width = channel.shape[:2]
+#           src_height, src_width = channel.shape[:2]
             is_shrinking: bool = self.texture_array_size < src_width or self.texture_array_size < src_height
 #           is_shrinking: bool = self.texture_array_size < src_width or self.texture_array_size < src_height
             interpolation: int = cv2.INTER_AREA if is_shrinking else cv2.INTER_LINEAR
 #           interpolation: int = cv2.INTER_AREA if is_shrinking else cv2.INTER_LINEAR
-            channel_float = cv2.resize(channel_float, (self.texture_array_size, self.texture_array_size), interpolation=interpolation).astype(dtype=np.float32)
-#           channel_float = cv2.resize(channel_float, (self.texture_array_size, self.texture_array_size), interpolation=interpolation).astype(dtype=np.float32)
+            if channel.dtype == np.uint8 or channel.dtype == np.uint16:
+#           if channel.dtype == np.uint8 or channel.dtype == np.uint16:
+                channel = cv2.resize(channel, (self.texture_array_size, self.texture_array_size), interpolation=interpolation)
+#               channel = cv2.resize(channel, (self.texture_array_size, self.texture_array_size), interpolation=interpolation)
+            else:
+#           else:
+                channel = cv2.resize(channel.astype(dtype=np.float32), (self.texture_array_size, self.texture_array_size), interpolation=interpolation)
+#               channel = cv2.resize(channel.astype(dtype=np.float32), (self.texture_array_size, self.texture_array_size), interpolation=interpolation)
 
-        return channel_float
-#       return channel_float
+        if channel.dtype == np.uint8:
+#       if channel.dtype == np.uint8:
+            return typing.cast(npt.NDArray[np.uint8], channel)
+#           return typing.cast(npt.NDArray[np.uint8], channel)
+        if channel.dtype == np.uint16:
+#       if channel.dtype == np.uint16:
+            return typing.cast(npt.NDArray[np.uint8], ((channel.astype(dtype=np.uint32) * 255 + 32767) // 65535).astype(np.uint8))
+#           return typing.cast(npt.NDArray[np.uint8], ((channel.astype(dtype=np.uint32) * 255 + 32767) // 65535).astype(np.uint8))
+        return typing.cast(npt.NDArray[np.uint8], (np.clip(channel.astype(dtype=np.float32), 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8))
+#       return typing.cast(npt.NDArray[np.uint8], (np.clip(channel.astype(dtype=np.float32), 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8))
 
     def build_mip_chain(self, data_uint8: npt.NDArray[np.uint8]) -> list[npt.NDArray[np.uint8]]:
 #   def build_mip_chain(self, data_uint8: npt.NDArray[np.uint8]) -> list[npt.NDArray[np.uint8]]:
@@ -1277,8 +1280,8 @@ class HybridRenderer:
 #           channel = self._load_data_channel(source_path)
             if channel is not None:
 #           if channel is not None:
-                packed_uint8[..., channel_index] = (np.clip(channel, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
-#               packed_uint8[..., channel_index] = (np.clip(channel, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+                packed_uint8[..., channel_index] = channel
+#               packed_uint8[..., channel_index] = channel
         return np.flipud(packed_uint8)
 #       return np.flipud(packed_uint8)
 
@@ -1727,6 +1730,8 @@ class HybridRenderer:
 #       # Ensure RGBA
         print(f"path: {path} loaded_data.shape: {loaded_data.shape}")
 #       print(f"path: {path} loaded_data.shape: {loaded_data.shape}")
+        has_source_alpha: bool = len(loaded_data.shape) == 3 and loaded_data.shape[2] == 4
+#       has_source_alpha: bool = len(loaded_data.shape) == 3 and loaded_data.shape[2] == 4
         if len(loaded_data.shape) == 2:
 #       if len(loaded_data.shape) == 2:
             loaded_data = cv2.cvtColor(loaded_data, cv2.COLOR_GRAY2RGBA)
@@ -1740,90 +1745,106 @@ class HybridRenderer:
             loaded_data = cv2.cvtColor(loaded_data, cv2.COLOR_BGRA2RGBA)
 #           loaded_data = cv2.cvtColor(loaded_data, cv2.COLOR_BGRA2RGBA)
 
-        # Fast path: an 8-bit source already at the array size needs no resize, so the
-#       # Fast path: an 8-bit source already at the array size needs no resize, so the
-        # sRGB decode -> resize -> encode round-trip below is an exact identity and both
-#       # sRGB decode -> resize -> encode round-trip below is an exact identity and both
-        # full-resolution pow() passes (plus the float conversion) can be skipped entirely.
-#       # full-resolution pow() passes (plus the float conversion) can be skipped entirely.
-        if loaded_data.dtype == np.uint8 and loaded_data.shape[0] == self.texture_array_size and loaded_data.shape[1] == self.texture_array_size:
-#       if loaded_data.dtype == np.uint8 and loaded_data.shape[0] == self.texture_array_size and loaded_data.shape[1] == self.texture_array_size:
+        same_size: bool = loaded_data.shape[0] == self.texture_array_size and loaded_data.shape[1] == self.texture_array_size
+#       same_size: bool = loaded_data.shape[0] == self.texture_array_size and loaded_data.shape[1] == self.texture_array_size
+        # Fast path: an 8-bit or 16-bit source already at the array size needs no resize, so the
+#       # Fast path: an 8-bit or 16-bit source already at the array size needs no resize, so the
+        # sRGB decode -> resize -> encode round-trip is an exact identity and both pow() passes are skipped.
+#       # sRGB decode -> resize -> encode round-trip is an exact identity and both pow() passes are skipped.
+        if same_size and loaded_data.dtype == np.uint8:
+#       if same_size and loaded_data.dtype == np.uint8:
             # Flip vertically: the shaders keep OpenGL's convention that texture row 0 is the bottom of the image.
 #           # Flip vertically: the shaders keep OpenGL's convention that texture row 0 is the bottom of the image.
             return typing.cast(npt.NDArray[np.uint8], np.flipud(loaded_data))
 #           return typing.cast(npt.NDArray[np.uint8], np.flipud(loaded_data))
+        if same_size and loaded_data.dtype == np.uint16:
+#       if same_size and loaded_data.dtype == np.uint16:
+            return typing.cast(npt.NDArray[np.uint8], np.flipud(((loaded_data.astype(dtype=np.uint32) * 255 + 32767) // 65535).astype(np.uint8)))
+#           return typing.cast(npt.NDArray[np.uint8], np.flipud(((loaded_data.astype(dtype=np.uint32) * 255 + 32767) // 65535).astype(np.uint8)))
 
-        # Convert to normalized float first so resizing is done on linear data
-#       # Convert to normalized float first so resizing is done on linear data
-        data_float: npt.NDArray[np.float32]
-#       data_float: npt.NDArray[np.float32]
+        src_height, src_width = loaded_data.shape[:2]
+#       src_height, src_width = loaded_data.shape[:2]
+        is_shrinking: bool = self.texture_array_size < src_width or self.texture_array_size < src_height
+#       is_shrinking: bool = self.texture_array_size < src_width or self.texture_array_size < src_height
+        interpolation: int = cv2.INTER_AREA if is_shrinking else cv2.INTER_LINEAR
+#       interpolation: int = cv2.INTER_AREA if is_shrinking else cv2.INTER_LINEAR
 
-        if loaded_data.dtype == np.uint8:
-#       if loaded_data.dtype == np.uint8:
-            # An 8-bit texel has only 256 possible values, so normalising (and for colour maps the sRGB -> Linear decode,
-#           # An 8-bit texel has only 256 possible values, so normalising (and for colour maps the sRGB -> Linear decode,
-            # Approximate Gamma 2.2, applied before resize so filtering happens in linear space) is a table lookup
-#           # Approximate Gamma 2.2, applied before resize so filtering happens in linear space) is a table lookup
-            # holding exactly the float32 values the per-texel divide and pow() produced -- one gather over the full
-#           # holding exactly the float32 values the per-texel divide and pow() produced -- one gather over the full
-            # resolution source instead of a conversion, a divide and a transcendental pass.
-#           # resolution source instead of a conversion, a divide and a transcendental pass.
-            data_float = self.unorm8_to_float_lut[loaded_data]
-#           data_float = self.unorm8_to_float_lut[loaded_data]
-            if is_srgb:
-#           if is_srgb:
-                data_float[..., :3] = self.srgb8_to_linear_lut[loaded_data[..., :3]]
-#               data_float[..., :3] = self.srgb8_to_linear_lut[loaded_data[..., :3]]
-        else:
-#       else:
-            if loaded_data.dtype == np.uint16:
-#           if loaded_data.dtype == np.uint16:
-                data_float = (loaded_data.astype(dtype=np.float32) / 65535.0)
-#               data_float = (loaded_data.astype(dtype=np.float32) / 65535.0)
+        # Fast path for linear 8-bit maps (normal maps, etc.): resize directly in uint8 with no float32 intermediate.
+#       # Fast path for linear 8-bit maps (normal maps, etc.): resize directly in uint8 with no float32 intermediate.
+        if not is_srgb and loaded_data.dtype == np.uint8:
+#       if not is_srgb and loaded_data.dtype == np.uint8:
+            resized_linear: npt.NDArray[np.uint8] = typing.cast(npt.NDArray[np.uint8], cv2.resize(loaded_data, (self.texture_array_size, self.texture_array_size), interpolation=interpolation))
+#           resized_linear: npt.NDArray[np.uint8] = typing.cast(npt.NDArray[np.uint8], cv2.resize(loaded_data, (self.texture_array_size, self.texture_array_size), interpolation=interpolation))
+            return typing.cast(npt.NDArray[np.uint8], np.flipud(resized_linear))
+#           return typing.cast(npt.NDArray[np.uint8], np.flipud(resized_linear))
+
+        # Fast path for sRGB 8-bit maps needing resize: decode only RGB via LUT, resize in linear float32,
+#       # Fast path for sRGB 8-bit maps needing resize: decode only RGB via LUT, resize in linear float32,
+        # and re-encode via the 16385-entry L1 LUT instead of a full-resolution pow() pass.
+#       # and re-encode via the 16385-entry L1 LUT instead of a full-resolution pow() pass.
+        if is_srgb and loaded_data.dtype == np.uint8:
+#       if is_srgb and loaded_data.dtype == np.uint8:
+            rgb_linear: npt.NDArray[np.float32] = self.srgb8_to_linear_lut[loaded_data[..., :3]]
+#           rgb_linear: npt.NDArray[np.float32] = self.srgb8_to_linear_lut[loaded_data[..., :3]]
+            rgb_resized: npt.NDArray[np.float32] = cv2.resize(rgb_linear, (self.texture_array_size, self.texture_array_size), interpolation=interpolation).astype(dtype=np.float32)
+#           rgb_resized: npt.NDArray[np.float32] = cv2.resize(rgb_linear, (self.texture_array_size, self.texture_array_size), interpolation=interpolation).astype(dtype=np.float32)
+            out_uint8: npt.NDArray[np.uint8] = np.empty((self.texture_array_size, self.texture_array_size, 4), dtype=np.uint8)
+#           out_uint8: npt.NDArray[np.uint8] = np.empty((self.texture_array_size, self.texture_array_size, 4), dtype=np.uint8)
+            lut_indices: npt.NDArray[np.int32] = np.clip((rgb_resized * 16384.0 + 0.5).astype(np.int32), 0, 16384)
+#           lut_indices: npt.NDArray[np.int32] = np.clip((rgb_resized * 16384.0 + 0.5).astype(np.int32), 0, 16384)
+            out_uint8[..., :3] = self.linear_to_srgb8_lut[lut_indices]
+#           out_uint8[..., :3] = self.linear_to_srgb8_lut[lut_indices]
+            if has_source_alpha:
+#           if has_source_alpha:
+                out_uint8[..., 3] = cv2.resize(loaded_data[..., 3], (self.texture_array_size, self.texture_array_size), interpolation=interpolation)
+#               out_uint8[..., 3] = cv2.resize(loaded_data[..., 3], (self.texture_array_size, self.texture_array_size), interpolation=interpolation)
             else:
 #           else:
-                data_float = loaded_data.astype(dtype=np.float32)
-#               data_float = loaded_data.astype(dtype=np.float32)
+                out_uint8[..., 3] = 255
+#               out_uint8[..., 3] = 255
+            return typing.cast(npt.NDArray[np.uint8], np.flipud(out_uint8))
+#           return typing.cast(npt.NDArray[np.uint8], np.flipud(out_uint8))
 
-            # Apply sRGB -> Linear conversion if requested (before resize so filtering happens in linear space)
-#           # Apply sRGB -> Linear conversion if requested (before resize so filtering happens in linear space)
-            if is_srgb:
-#           if is_srgb:
-                # Approximate Gamma 2.2
-#               # Approximate Gamma 2.2
-                data_float[..., :3] = np.power(data_float[..., :3], 2.2)
-#               data_float[..., :3] = np.power(data_float[..., :3], 2.2)
+        # Generic fallback for 16-bit / float sources needing resize
+#       # Generic fallback for 16-bit / float sources needing resize
+        data_float: npt.NDArray[np.float32]
+#       data_float: npt.NDArray[np.float32]
+        if loaded_data.dtype == np.uint16:
+#       if loaded_data.dtype == np.uint16:
+            data_float = (loaded_data.astype(dtype=np.float32) / 65535.0)
+#           data_float = (loaded_data.astype(dtype=np.float32) / 65535.0)
+        else:
+#       else:
+            data_float = loaded_data.astype(dtype=np.float32)
+#           data_float = loaded_data.astype(dtype=np.float32)
 
-        # Resize to the texture array size. INTER_AREA avoids aliasing when shrinking; INTER_LINEAR when enlarging.
-#       # Resize to the texture array size. INTER_AREA avoids aliasing when shrinking; INTER_LINEAR when enlarging.
-        if data_float.shape[0] != self.texture_array_size or data_float.shape[1] != self.texture_array_size:
-#       if data_float.shape[0] != self.texture_array_size or data_float.shape[1] != self.texture_array_size:
-            src_height, src_width = data_float.shape[:2]
-#           src_height, src_width = data_float.shape[:2]
-            is_shrinking: bool = self.texture_array_size < src_width or self.texture_array_size < src_height
-#           is_shrinking: bool = self.texture_array_size < src_width or self.texture_array_size < src_height
-            interpolation: int = cv2.INTER_AREA if is_shrinking else cv2.INTER_LINEAR
-#           interpolation: int = cv2.INTER_AREA if is_shrinking else cv2.INTER_LINEAR
+        if is_srgb:
+#       if is_srgb:
+            data_float[..., :3] = np.power(np.clip(data_float[..., :3], 0.0, 1.0), 2.2)
+#           data_float[..., :3] = np.power(np.clip(data_float[..., :3], 0.0, 1.0), 2.2)
+
+        if not same_size:
+#       if not same_size:
             data_float = cv2.resize(data_float, (self.texture_array_size, self.texture_array_size), interpolation=interpolation).astype(dtype=np.float32)
 #           data_float = cv2.resize(data_float, (self.texture_array_size, self.texture_array_size), interpolation=interpolation).astype(dtype=np.float32)
 
-        # Re-encode color back to sRGB so 8-bit storage is perceptually uniform (shader decodes on sample)
-#       # Re-encode color back to sRGB so 8-bit storage is perceptually uniform (shader decodes on sample)
         if is_srgb:
 #       if is_srgb:
-            data_float[..., :3] = np.power(np.clip(data_float[..., :3], 0.0, 1.0), 1.0 / 2.2)
-#           data_float[..., :3] = np.power(np.clip(data_float[..., :3], 0.0, 1.0), 1.0 / 2.2)
+            lut_indices_generic: npt.NDArray[np.int32] = np.clip((data_float[..., :3] * 16384.0 + 0.5).astype(np.int32), 0, 16384)
+#           lut_indices_generic: npt.NDArray[np.int32] = np.clip((data_float[..., :3] * 16384.0 + 0.5).astype(np.int32), 0, 16384)
+            data_uint8_generic: npt.NDArray[np.uint8] = np.empty((self.texture_array_size, self.texture_array_size, 4), dtype=np.uint8)
+#           data_uint8_generic: npt.NDArray[np.uint8] = np.empty((self.texture_array_size, self.texture_array_size, 4), dtype=np.uint8)
+            data_uint8_generic[..., :3] = self.linear_to_srgb8_lut[lut_indices_generic]
+#           data_uint8_generic[..., :3] = self.linear_to_srgb8_lut[lut_indices_generic]
+            data_uint8_generic[..., 3] = (np.clip(data_float[..., 3], 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+#           data_uint8_generic[..., 3] = (np.clip(data_float[..., 3], 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+            return typing.cast(npt.NDArray[np.uint8], np.flipud(data_uint8_generic))
+#           return typing.cast(npt.NDArray[np.uint8], np.flipud(data_uint8_generic))
 
-        # Flip vertically: the shaders keep OpenGL's convention that texture row 0 is the bottom of the image.
-#       # Flip vertically: the shaders keep OpenGL's convention that texture row 0 is the bottom of the image.
         data_float = np.flipud(data_float)
 #       data_float = np.flipud(data_float)
-
-        # Quantize to 8-bit (f1) for the texture array: 4x less VRAM than f4
-#       # Quantize to 8-bit (f1) for the texture array: 4x less VRAM than f4
         data_uint8: npt.NDArray[np.uint8] = (np.clip(data_float, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
 #       data_uint8: npt.NDArray[np.uint8] = (np.clip(data_float, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
-
         return data_uint8
 #       return data_uint8
 
@@ -2374,13 +2395,21 @@ class HybridRenderer:
 
         w, h = self.window_size
 #       w, h = self.window_size
+        # Use the camera's actual FOV: this was hardcoded to 60.0 and would silently desync
+#       # Use the camera's actual FOV: this was hardcoded to 60.0 and would silently desync
+        # the ray-traced primary rays from the rasterized G-Buffer if the FOV ever changed.
+#       # the ray-traced primary rays from the rasterized G-Buffer if the FOV ever changed.
+        tan_half_fovy: float = float(np.tan(np.deg2rad(self.camera.fov) / 2.0))
+#       tan_half_fovy: float = float(np.tan(np.deg2rad(self.camera.fov) / 2.0))
+        ray_cone_texel_scale: float = float((2.0 * tan_half_fovy / float(max(h, 1))) * float(self.texture_array_size) * 0.25)
+#       ray_cone_texel_scale: float = float((2.0 * tan_half_fovy / float(max(h, 1))) * float(self.texture_array_size) * 0.25)
 
         shading_static_key: tuple[typing.Any, ...] = (
 #       shading_static_key: tuple[typing.Any, ...] = (
             self.use_hdri, self.is_sky_clouds_active, self.current_scene.sky_cloud_coverage, self.current_scene.sky_cloud_density,
 #           self.use_hdri, self.is_sky_clouds_active, self.current_scene.sky_cloud_coverage, self.current_scene.sky_cloud_density,
-            self.is_media_enabled, self.current_scene_index, self.nrc_position_offset, self.nrc_position_scale, w, h,
-#           self.is_media_enabled, self.current_scene_index, self.nrc_position_offset, self.nrc_position_scale, w, h,
+            self.is_media_enabled, self.current_scene_index, self.nrc_position_offset, self.nrc_position_scale, w, h, ray_cone_texel_scale,
+#           self.is_media_enabled, self.current_scene_index, self.nrc_position_offset, self.nrc_position_scale, w, h, ray_cone_texel_scale,
             self.is_nrc_enabled, self.is_restir_enabled, self.is_vrt_enabled, self.is_vrt_visualize,
 #           self.is_nrc_enabled, self.is_restir_enabled, self.is_vrt_enabled, self.is_vrt_visualize,
         )
@@ -2431,6 +2460,10 @@ class HybridRenderer:
 #           if "uResolution" in self.program_shading:
                 self.program_shading["uResolution"] = (w, h)
 #               self.program_shading["uResolution"] = (w, h)
+            if "uRayConeTexelScale" in self.program_shading:
+#           if "uRayConeTexelScale" in self.program_shading:
+                self.program_shading["uRayConeTexelScale"] = ray_cone_texel_scale
+#               self.program_shading["uRayConeTexelScale"] = ray_cone_texel_scale
             self.last_uploaded_shading_static = shading_static_key
 #           self.last_uploaded_shading_static = shading_static_key
 
@@ -2441,12 +2474,6 @@ class HybridRenderer:
 
         focal_length: float = rr.vector.length(self.camera.look_from - self.camera.look_at)
 #       focal_length: float = rr.vector.length(self.camera.look_from - self.camera.look_at)
-        # Use the camera's actual FOV: this was hardcoded to 60.0 and would silently desync
-#       # Use the camera's actual FOV: this was hardcoded to 60.0 and would silently desync
-        # the ray-traced primary rays from the rasterized G-Buffer if the FOV ever changed.
-#       # the ray-traced primary rays from the rasterized G-Buffer if the FOV ever changed.
-        tan_half_fovy: float = np.tan(np.deg2rad(self.camera.fov) / 2.0)
-#       tan_half_fovy: float = np.tan(np.deg2rad(self.camera.fov) / 2.0)
         viewport_height: float = 2.0 * tan_half_fovy * focal_length
 #       viewport_height: float = 2.0 * tan_half_fovy * focal_length
         viewport_width: float = viewport_height * self.aspect_ratio
@@ -2700,16 +2727,16 @@ class HybridRenderer:
 #                   self.program_restir_di[f"uPreviousPointLights[{i}].pdf"] = prob
                 self.last_uploaded_prev_point_lights = prev_lights
 #               self.last_uploaded_prev_point_lights = prev_lights
-            restir_static_key: tuple[typing.Any, ...] = (w, h, float(tan_half_fovy))
-#           restir_static_key: tuple[typing.Any, ...] = (w, h, float(tan_half_fovy))
+            restir_static_key: tuple[typing.Any, ...] = (w, h, ray_cone_texel_scale)
+#           restir_static_key: tuple[typing.Any, ...] = (w, h, ray_cone_texel_scale)
             if self.last_uploaded_restir_static != restir_static_key:
 #           if self.last_uploaded_restir_static != restir_static_key:
                 self.program_restir_di["uResolution"] = (w, h)
 #               self.program_restir_di["uResolution"] = (w, h)
                 if "uRayConeTexelScale" in self.program_restir_di:
 #               if "uRayConeTexelScale" in self.program_restir_di:
-                    self.program_restir_di["uRayConeTexelScale"] = float((2.0 * float(tan_half_fovy) / float(max(h, 1))) * float(self.texture_array_size) * 0.25)
-#                   self.program_restir_di["uRayConeTexelScale"] = float((2.0 * float(tan_half_fovy) / float(max(h, 1))) * float(self.texture_array_size) * 0.25)
+                    self.program_restir_di["uRayConeTexelScale"] = ray_cone_texel_scale
+#                   self.program_restir_di["uRayConeTexelScale"] = ray_cone_texel_scale
                 self.last_uploaded_restir_static = restir_static_key
 #               self.last_uploaded_restir_static = restir_static_key
             restir_cam_key: tuple[typing.Any, ...] = (cam_pos_tuple, pixel_delta_u_tuple, pixel_delta_v_tuple, self.last_camera_position, self.last_pixel_delta_u, self.last_pixel_delta_v)

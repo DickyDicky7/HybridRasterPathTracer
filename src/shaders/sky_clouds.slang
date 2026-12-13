@@ -284,24 +284,32 @@
 
             // Multiple-scattering approximation: each octave halves scattering, extinction and anisotropy.
 //          // Multiple-scattering approximation: each octave halves scattering, extinction and anisotropy.
-            float sunScattering = 0.0;
-//          float sunScattering = 0.0;
-            float octaveWeight = 1.0;
-//          float octaveWeight = 1.0;
-            for (int octave = 0; octave < SKY_CLOUD_SCATTERING_OCTAVES; octave++) {
-//          for (int octave = 0; octave < SKY_CLOUD_SCATTERING_OCTAVES; octave++) {
-                sunScattering += octaveWeight * octavePhase[octave] * exp(-octaveWeight * sunOpticalDepth);
-//              sunScattering += octaveWeight * octavePhase[octave] * exp(-octaveWeight * sunOpticalDepth);
-                octaveWeight *= 0.5;
-//              octaveWeight *= 0.5;
-            }
-//          }
+            // Derive all four octave transmittances (1, 1/2, 1/4, 1/8) and powder exp(-2*d) from a single
+//          // Derive all four octave transmittances (1, 1/2, 1/4, 1/8) and powder exp(-2*d) from a single
+            // exp(-0.125 * sunOpticalDepth) via repeated squaring (1 transcendental instead of 5 per step).
+//          // exp(-0.125 * sunOpticalDepth) via repeated squaring (1 transcendental instead of 5 per step).
+            float expEighth = exp(-0.125 * sunOpticalDepth);
+//          float expEighth = exp(-0.125 * sunOpticalDepth);
+            float expQuarter = expEighth * expEighth;
+//          float expQuarter = expEighth * expEighth;
+            float expHalf = expQuarter * expQuarter;
+//          float expHalf = expQuarter * expQuarter;
+            float expFull = expHalf * expHalf;
+//          float expFull = expHalf * expHalf;
+            float sunScattering = octavePhase[0] * expFull
+//          float sunScattering = octavePhase[0] * expFull
+                + 0.5 * octavePhase[1] * expHalf
+//              + 0.5 * octavePhase[1] * expHalf
+                + 0.25 * octavePhase[2] * expQuarter
+//              + 0.25 * octavePhase[2] * expQuarter
+                + 0.125 * octavePhase[3] * expEighth;
+//              + 0.125 * octavePhase[3] * expEighth;
             // Powder term: darkens the sun-facing rims of thin cloud using step-invariant sun optical depth so
 //          // Powder term: darkens the sun-facing rims of thin cloud using step-invariant sun optical depth so
             // live 48-step raymarching and the 128-step equirectangular bake converge to the same radiance.
 //          // live 48-step raymarching and the 128-step equirectangular bake converge to the same radiance.
-            float powder = 1.0 - 0.35 * exp(-sunOpticalDepth * 2.0);
-//          float powder = 1.0 - 0.35 * exp(-sunOpticalDepth * 2.0);
+            float powder = 1.0 - 0.35 * (expFull * expFull);
+//          float powder = 1.0 - 0.35 * (expFull * expFull);
             float3 ambient = lerp(ambientBottom, ambientTop, clamp(heightFraction, 0.0, 1.0));
 //          float3 ambient = lerp(ambientBottom, ambientTop, clamp(heightFraction, 0.0, 1.0));
             float3 sourceRadiance = SKY_CLOUD_SUN_RADIANCE * (sunScattering * powder) + ambient;

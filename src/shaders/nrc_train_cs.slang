@@ -80,6 +80,16 @@
 //  static const uint OUTPUT_WEIGHT_SEGMENT_COUNT = 12u;
     static const uint OUTPUT_BIAS_THREAD = 320u;
 //  static const uint OUTPUT_BIAS_THREAD = 320u;
+    // Helper warps 12..19 and 20..27 split the 256 hidden weight reductions 3-way across each chunk's 16 records
+//  // Helper warps 12..19 and 20..27 split the 256 hidden weight reductions 3-way across each chunk's 16 records
+    // (records 0..5 on warps 0..7, 6..10 on warps 12..19, 11..15 on warps 20..27) and merge into warps 0..7 once
+//  // (records 0..5 on warps 0..7, 6..10 on warps 12..19, 11..15 on warps 20..27) and merge into warps 0..7 once
+    // per step via the then-idle staging buffers (zero extra shared memory).
+//  // per step via the then-idle staging buffers (zero extra shared memory).
+    static const uint MAIN_HELPER1_THREAD_BASE = 384u;
+//  static const uint MAIN_HELPER1_THREAD_BASE = 384u;
+    static const uint MAIN_HELPER2_THREAD_BASE = 640u;
+//  static const uint MAIN_HELPER2_THREAD_BASE = 640u;
 
     // Staged chunk of records. Activations as float4 quads: [layer input (0 = features, 1..4 = hidden 1..4)][record][quad].
 //  // Staged chunk of records. Activations as float4 quads: [layer input (0 = features, 1..4 = hidden 1..4)][record][quad].
@@ -283,26 +293,26 @@
     }
 //  }
 
-    // Gradient of a hidden weight segment summed over the staged chunk, ascending record order.
-//  // Gradient of a hidden weight segment summed over the staged chunk, ascending record order.
-    float4 reduceMainSegment(uint threadIndex) {
-//  float4 reduceMainSegment(uint threadIndex) {
-        uint layer = threadIndex / 64u;
-//      uint layer = threadIndex / 64u;
-        uint row = (threadIndex % 64u) / 4u;
-//      uint row = (threadIndex % 64u) / 4u;
+    // Gradient of a hidden weight segment summed over a sub-range [recordBegin, recordEnd) of the staged chunk.
+//  // Gradient of a hidden weight segment summed over a sub-range [recordBegin, recordEnd) of the staged chunk.
+    float4 reduceMainSegmentRange<let RECORD_BEGIN : uint, let RECORD_END : uint>(uint segmentIndex) {
+//  float4 reduceMainSegmentRange<let RECORD_BEGIN : uint, let RECORD_END : uint>(uint segmentIndex) {
+        uint layer = segmentIndex / 64u;
+//      uint layer = segmentIndex / 64u;
+        uint row = (segmentIndex % 64u) / 4u;
+//      uint row = (segmentIndex % 64u) / 4u;
         uint rowQuad = row >> 2u;
 //      uint rowQuad = row >> 2u;
         uint rowLane = row & 3u;
 //      uint rowLane = row & 3u;
-        uint quad = threadIndex % 4u;
-//      uint quad = threadIndex % 4u;
+        uint quad = segmentIndex % 4u;
+//      uint quad = segmentIndex % 4u;
         float4 partialGradient = float4(0.0);
 //      float4 partialGradient = float4(0.0);
         [ForceUnroll]
 //      [ForceUnroll]
-        for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
-//      for (uint record = 0u; record < RECORDS_PER_CHUNK; record++) {
+        for (uint record = RECORD_BEGIN; record < RECORD_END; record++) {
+//      for (uint record = RECORD_BEGIN; record < RECORD_END; record++) {
             float4 gradQuad = batch_gradients[(layer * RECORDS_PER_CHUNK + record) * 4u + rowQuad];
 //          float4 gradQuad = batch_gradients[(layer * RECORDS_PER_CHUNK + record) * 4u + rowQuad];
             float rowGradient = (rowLane == 0u) ? gradQuad.x : ((rowLane == 1u) ? gradQuad.y : ((rowLane == 2u) ? gradQuad.z : gradQuad.w));
@@ -556,6 +566,10 @@
 //      bool ownsOutputWeight = localIndex >= OUTPUT_WEIGHT_THREAD_BASE && localIndex < OUTPUT_WEIGHT_THREAD_BASE + OUTPUT_WEIGHT_SEGMENT_COUNT;
         bool ownsOutputBias = localIndex == OUTPUT_BIAS_THREAD;
 //      bool ownsOutputBias = localIndex == OUTPUT_BIAS_THREAD;
+        bool isMainHelper1 = localIndex >= MAIN_HELPER1_THREAD_BASE && localIndex < MAIN_HELPER1_THREAD_BASE + MAIN_SEGMENT_COUNT;
+//      bool isMainHelper1 = localIndex >= MAIN_HELPER1_THREAD_BASE && localIndex < MAIN_HELPER1_THREAD_BASE + MAIN_SEGMENT_COUNT;
+        bool isMainHelper2 = localIndex >= MAIN_HELPER2_THREAD_BASE && localIndex < MAIN_HELPER2_THREAD_BASE + MAIN_SEGMENT_COUNT;
+//      bool isMainHelper2 = localIndex >= MAIN_HELPER2_THREAD_BASE && localIndex < MAIN_HELPER2_THREAD_BASE + MAIN_SEGMENT_COUNT;
         bool ownsAnySegment = ownsMainSegment || ownsHiddenBias || ownsOutputWeight || ownsOutputBias;
 //      bool ownsAnySegment = ownsMainSegment || ownsHiddenBias || ownsOutputWeight || ownsOutputBias;
         uint ownedSegment = 0u;
@@ -736,8 +750,16 @@
 
                 if (ownsMainSegment) {
 //              if (ownsMainSegment) {
-                    accumulatedGradient += reduceMainSegment(localIndex);
-//                  accumulatedGradient += reduceMainSegment(localIndex);
+                    accumulatedGradient += reduceMainSegmentRange<0u, 6u>(localIndex);
+//                  accumulatedGradient += reduceMainSegmentRange<0u, 6u>(localIndex);
+                } else if (isMainHelper1) {
+//              } else if (isMainHelper1) {
+                    accumulatedGradient += reduceMainSegmentRange<6u, 11u>(localIndex - MAIN_HELPER1_THREAD_BASE);
+//                  accumulatedGradient += reduceMainSegmentRange<6u, 11u>(localIndex - MAIN_HELPER1_THREAD_BASE);
+                } else if (isMainHelper2) {
+//              } else if (isMainHelper2) {
+                    accumulatedGradient += reduceMainSegmentRange<11u, 16u>(localIndex - MAIN_HELPER2_THREAD_BASE);
+//                  accumulatedGradient += reduceMainSegmentRange<11u, 16u>(localIndex - MAIN_HELPER2_THREAD_BASE);
                 } else if (ownsHiddenBias) {
 //              } else if (ownsHiddenBias) {
                     accumulatedGradient += reduceHiddenBiasSegment(localIndex - HIDDEN_BIAS_THREAD_BASE);
@@ -754,6 +776,27 @@
 //              }
                 GroupMemoryBarrierWithGroupSync();
 //              GroupMemoryBarrierWithGroupSync();
+            }
+//          }
+
+            // Combine the 3-way partial hidden weight sums into warps 0..7 reusing the now-idle staging arrays.
+//          // Combine the 3-way partial hidden weight sums into warps 0..7 reusing the now-idle staging arrays.
+            if (isMainHelper1) {
+//          if (isMainHelper1) {
+                batch_activations[localIndex - MAIN_HELPER1_THREAD_BASE] = accumulatedGradient;
+//              batch_activations[localIndex - MAIN_HELPER1_THREAD_BASE] = accumulatedGradient;
+            } else if (isMainHelper2) {
+//          } else if (isMainHelper2) {
+                batch_gradients[localIndex - MAIN_HELPER2_THREAD_BASE] = accumulatedGradient;
+//              batch_gradients[localIndex - MAIN_HELPER2_THREAD_BASE] = accumulatedGradient;
+            }
+//          }
+            GroupMemoryBarrierWithGroupSync();
+//          GroupMemoryBarrierWithGroupSync();
+            if (ownsMainSegment) {
+//          if (ownsMainSegment) {
+                accumulatedGradient += batch_activations[localIndex] + batch_gradients[localIndex];
+//              accumulatedGradient += batch_activations[localIndex] + batch_gradients[localIndex];
             }
 //          }
 

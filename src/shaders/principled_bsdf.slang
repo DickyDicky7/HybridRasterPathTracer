@@ -52,6 +52,33 @@
     }
 //  }
 
+    // Dielectric Schlick Fresnel for both entering (exitingIor <= 1.0) and exiting (exitingIor > 1.0)
+//  // Dielectric Schlick Fresnel for both entering (exitingIor <= 1.0) and exiting (exitingIor > 1.0)
+    // interfaces. When exiting a denser medium, evaluating Schlick at the transmitted cosine makes
+//  // interfaces. When exiting a denser medium, evaluating Schlick at the transmitted cosine makes
+    // reflectance rise smoothly to 1.0 at the critical angle and stay 1.0 across total internal reflection.
+//  // reflectance rise smoothly to 1.0 at the critical angle and stay 1.0 across total internal reflection.
+    public float3 evalDielectricFresnel(float cosineIncidentAngle, float3 reflectanceAtNormalIncidence, float exitingIor) {
+//  public float3 evalDielectricFresnel(float cosineIncidentAngle, float3 reflectanceAtNormalIncidence, float exitingIor) {
+        if (exitingIor > 1.0) {
+//      if (exitingIor > 1.0) {
+            float sinTransmittedSquared = max(0.0, 1.0 - cosineIncidentAngle * cosineIncidentAngle) * (exitingIor * exitingIor);
+//          float sinTransmittedSquared = max(0.0, 1.0 - cosineIncidentAngle * cosineIncidentAngle) * (exitingIor * exitingIor);
+            if (sinTransmittedSquared >= 1.0) {
+//          if (sinTransmittedSquared >= 1.0) {
+                return float3(1.0);
+//              return float3(1.0);
+            }
+//          }
+            return schlickFresnel(sqrt(1.0 - sinTransmittedSquared), reflectanceAtNormalIncidence);
+//          return schlickFresnel(sqrt(1.0 - sinTransmittedSquared), reflectanceAtNormalIncidence);
+        }
+//      }
+        return schlickFresnel(cosineIncidentAngle, reflectanceAtNormalIncidence);
+//      return schlickFresnel(cosineIncidentAngle, reflectanceAtNormalIncidence);
+    }
+//  }
+
     public float3 evalDisneyDiffuse(float3 surfaceNormal, float3 viewDirection, float3 lightDirection, float3 albedo, float roughness) {
 //  public float3 evalDisneyDiffuse(float3 surfaceNormal, float3 viewDirection, float3 lightDirection, float3 albedo, float roughness) {
         float3 halfVectorUnnormalized = viewDirection + lightDirection;
@@ -136,8 +163,8 @@
     }
 //  }
 
-    public float3 evalPrincipledBSDFAndPDF(float3 incomingDirection, float3 outgoingDirection, float3 normal, float3 albedo, float roughness, float metallic, float transmission, out float outPdf) {
-//  public float3 evalPrincipledBSDFAndPDF(float3 incomingDirection, float3 outgoingDirection, float3 normal, float3 albedo, float roughness, float metallic, float transmission, out float outPdf) {
+    public float3 evalPrincipledBSDFAndPDF(float3 incomingDirection, float3 outgoingDirection, float3 normal, float3 albedo, float roughness, float metallic, float transmission, out float outPdf, float exitingIor = 0.0) {
+//  public float3 evalPrincipledBSDFAndPDF(float3 incomingDirection, float3 outgoingDirection, float3 normal, float3 albedo, float roughness, float metallic, float transmission, out float outPdf, float exitingIor = 0.0) {
         outPdf = 0.0;
 //      outPdf = 0.0;
         roughness = max(roughness, MIN_ROUGHNESS);
@@ -172,8 +199,8 @@
 //      // BSDF energy split uses Fresnel at the half-vector angle
         float halfDotView = hasValidHalfVector ? max(dot(halfVector, viewDirection), 0.0) : 0.0;
 //      float halfDotView = hasValidHalfVector ? max(dot(halfVector, viewDirection), 0.0) : 0.0;
-        float3 fresnelReflectance = schlickFresnel(halfDotView, reflectanceAtNormalIncidence);
-//      float3 fresnelReflectance = schlickFresnel(halfDotView, reflectanceAtNormalIncidence);
+        float3 fresnelReflectance = evalDielectricFresnel(halfDotView, reflectanceAtNormalIncidence, exitingIor);
+//      float3 fresnelReflectance = evalDielectricFresnel(halfDotView, reflectanceAtNormalIncidence, exitingIor);
 
         // Diffuse (inlined Disney diffuse reuses halfDotView, normalDotLight, normalDotView and pow5(1 - N.V))
 //      // Diffuse (inlined Disney diffuse reuses halfDotView, normalDotLight, normalDotView and pow5(1 - N.V))
@@ -240,12 +267,22 @@
 //      float diffusePdf = normalDotLight * (1.0 / PI);
         float specularPdf = (normalDistribution * normalDotHalf) / (4.0 * halfDotView + EPSILON_DOT);
 //      float specularPdf = (normalDistribution * normalDotHalf) / (4.0 * halfDotView + EPSILON_DOT);
-        float3 lobeSelectionFresnel = reflectanceAtNormalIncidence + (1.0 - reflectanceAtNormalIncidence) * oneMinusNormalDotViewPow5;
-//      float3 lobeSelectionFresnel = reflectanceAtNormalIncidence + (1.0 - reflectanceAtNormalIncidence) * oneMinusNormalDotViewPow5;
+        float3 lobeSelectionFresnel = (exitingIor > 1.0)
+//      float3 lobeSelectionFresnel = (exitingIor > 1.0)
+            ? evalDielectricFresnel(normalDotView, reflectanceAtNormalIncidence, exitingIor)
+//          ? evalDielectricFresnel(normalDotView, reflectanceAtNormalIncidence, exitingIor)
+            : (reflectanceAtNormalIncidence + (1.0 - reflectanceAtNormalIncidence) * oneMinusNormalDotViewPow5);
+//          : (reflectanceAtNormalIncidence + (1.0 - reflectanceAtNormalIncidence) * oneMinusNormalDotViewPow5);
         float averageFresnel = (lobeSelectionFresnel.r + lobeSelectionFresnel.g + lobeSelectionFresnel.b) * (1.0 / 3.0);
 //      float averageFresnel = (lobeSelectionFresnel.r + lobeSelectionFresnel.g + lobeSelectionFresnel.b) * (1.0 / 3.0);
         float specularSelectionProbability = max(lerp(averageFresnel, 1.0, metallic), 0.15);
 //      float specularSelectionProbability = max(lerp(averageFresnel, 1.0, metallic), 0.15);
+        if (exitingIor > 1.0 && metallic < 1.0) {
+//      if (exitingIor > 1.0 && metallic < 1.0) {
+            specularSelectionProbability = min(specularSelectionProbability, 0.95);
+//          specularSelectionProbability = min(specularSelectionProbability, 0.95);
+        }
+//      }
         outPdf = lerp(diffusePdf * (1.0 - transmission), specularPdf, specularSelectionProbability);
 //      outPdf = lerp(diffusePdf * (1.0 - transmission), specularPdf, specularSelectionProbability);
 

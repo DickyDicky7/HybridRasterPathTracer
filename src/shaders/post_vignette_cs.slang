@@ -77,8 +77,8 @@
 //      // Filmic Attenuation Curve: Uses a smoothstep function to build the base vignette mask from the radial distance. A supplementary power curve is then applied to sculpt a light drop-off reminiscent of classic cinema lenses.
         float vignetteMask = 1.0 - smoothstep(uFalloffSmoothness * 0.5, VIGNETTE_FALLOFF_START_RADIUS + uFalloffSmoothness, distanceFromCenter * uVignetteIntensity);
 //      float vignetteMask = 1.0 - smoothstep(uFalloffSmoothness * 0.5, VIGNETTE_FALLOFF_START_RADIUS + uFalloffSmoothness, distanceFromCenter * uVignetteIntensity);
-        vignetteMask = pow(vignetteMask, VIGNETTE_FALLOFF_EXPONENT);
-//      vignetteMask = pow(vignetteMask, VIGNETTE_FALLOFF_EXPONENT);
+        vignetteMask = pow(max(vignetteMask, 0.0), VIGNETTE_FALLOFF_EXPONENT);
+//      vignetteMask = pow(max(vignetteMask, 0.0), VIGNETTE_FALLOFF_EXPONENT);
 
         // Color Blending: Interpolates between the custom vignette color and the underlying rendered fragment using the attenuation mask as the blend factor, avoiding the muddy results typical of naive multiplicative darkening.
 //      // Color Blending: Interpolates between the custom vignette color and the underlying rendered fragment using the attenuation mask as the blend factor, avoiding the muddy results typical of naive multiplicative darkening.
