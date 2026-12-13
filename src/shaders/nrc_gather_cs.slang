@@ -1012,24 +1012,36 @@
             }
 //          }
 
-            // Mirror or glass: the cache is view dependent there, so carry the path on instead. The
-//          // Mirror or glass: the cache is view dependent there, so carry the path on instead. The
-            // continuation lobe stays cosine rather than BSDF-sampled -- this is a bootstrap estimate
-//          // continuation lobe stays cosine rather than BSDF-sampled -- this is a bootstrap estimate
-            // for a vertex the network is not asked about, and the extra variance of a proper
-//          // for a vertex the network is not asked about, and the extra variance of a proper
-            // specular lobe here would cost more than the bias it removes.
-//          // specular lobe here would cost more than the bias it removes.
+            // Mirror or glass: the cache is view dependent there, so carry the path on instead.
+//          // Mirror or glass: the cache is view dependent there, so carry the path on instead.
+            // Transmissive glass continues through to the far side rather than reflecting back as an opaque wall,
+//          // Transmissive glass continues through to the far side rather than reflecting back as an opaque wall,
+            // and mirrors follow specular reflection so indirect targets see outdoor sky and reflected rooms.
+//          // and mirrors follow specular reflection so indirect targets see outdoor sky and reflected rooms.
             throughput *= hitAlbedo;
 //          throughput *= hitAlbedo;
-            rayOrigin = nextHitPoint + nextHitNormal * EPSILON_OFFSET;
-//          rayOrigin = nextHitPoint + nextHitNormal * EPSILON_OFFSET;
-            float3 continueDirUnnormalized = nextHitNormal + randomUnitVector();
-//          float3 continueDirUnnormalized = nextHitNormal + randomUnitVector();
-            rayDirection = (dot(continueDirUnnormalized, continueDirUnnormalized) > 1.0e-6)
-//          rayDirection = (dot(continueDirUnnormalized, continueDirUnnormalized) > 1.0e-6)
-                         ? normalize(continueDirUnnormalized) : nextHitNormal;
-//                       ? normalize(continueDirUnnormalized) : nextHitNormal;
+            if (hitTransmission > 0.5) {
+//          if (hitTransmission > 0.5) {
+                rayOrigin = nextHitPoint - nextHitNormal * EPSILON_OFFSET;
+//              rayOrigin = nextHitPoint - nextHitNormal * EPSILON_OFFSET;
+            } else if (hitMetallic >= 0.99 || hitRoughness < 0.05) {
+//          } else if (hitMetallic >= 0.99 || hitRoughness < 0.05) {
+                rayOrigin = nextHitPoint + nextHitNormal * EPSILON_OFFSET;
+//              rayOrigin = nextHitPoint + nextHitNormal * EPSILON_OFFSET;
+                rayDirection = normalize(reflect(rayDirection, nextHitNormal));
+//              rayDirection = normalize(reflect(rayDirection, nextHitNormal));
+            } else {
+//          } else {
+                rayOrigin = nextHitPoint + nextHitNormal * EPSILON_OFFSET;
+//              rayOrigin = nextHitPoint + nextHitNormal * EPSILON_OFFSET;
+                float3 continueDirUnnormalized = nextHitNormal + randomUnitVector();
+//              float3 continueDirUnnormalized = nextHitNormal + randomUnitVector();
+                rayDirection = (dot(continueDirUnnormalized, continueDirUnnormalized) > 1.0e-6)
+//              rayDirection = (dot(continueDirUnnormalized, continueDirUnnormalized) > 1.0e-6)
+                             ? normalize(continueDirUnnormalized) : nextHitNormal;
+//                           ? normalize(continueDirUnnormalized) : nextHitNormal;
+            }
+//          }
 
             if (bounce > 0u && bounce + 1u < 3u) {
 //          if (bounce > 0u && bounce + 1u < 3u) {
@@ -1044,8 +1056,8 @@
         }
 //      }
 
-        return min(targetRadiance, float3(15.0));
-//      return min(targetRadiance, float3(15.0));
+        return targetRadiance;
+//      return targetRadiance;
     }
 //  }
 
@@ -1248,8 +1260,8 @@
 //                      break;
                     }
 //                  }
-                    targetRadiance = max(targetRadiance, float3(0.0));
-//                  targetRadiance = max(targetRadiance, float3(0.0));
+                    targetRadiance = clamp(targetRadiance, float3(0.0), float3(15.0));
+//                  targetRadiance = clamp(targetRadiance, float3(0.0), float3(15.0));
 
                     // Capacity invariant: this pass is dispatched as 128 workgroups of 64 invocations
 //                  // Capacity invariant: this pass is dispatched as 128 workgroups of 64 invocations
@@ -1295,12 +1307,34 @@
             }
 //          }
 
-            // Continue the path with a cosine-weighted bounce off the current surface.
-//          // Continue the path with a cosine-weighted bounce off the current surface.
-            float3 continueDirUnnormalized = currentNormal + randomUnitVector();
-//          float3 continueDirUnnormalized = currentNormal + randomUnitVector();
-            float3 continueDir = (dot(continueDirUnnormalized, continueDirUnnormalized) > 1.0e-6) ? normalize(continueDirUnnormalized) : currentNormal;
-//          float3 continueDir = (dot(continueDirUnnormalized, continueDirUnnormalized) > 1.0e-6) ? normalize(continueDirUnnormalized) : currentNormal;
+            // Continue the path: transmit through glass, reflect off mirrors, cosine-bounce off diffuse/rough surfaces.
+//          // Continue the path: transmit through glass, reflect off mirrors, cosine-bounce off diffuse/rough surfaces.
+            float3 continueOrigin;
+//          float3 continueOrigin;
+            float3 continueDir;
+//          float3 continueDir;
+            if (effectiveTransmission > 0.5) {
+//          if (effectiveTransmission > 0.5) {
+                continueOrigin = currentPoint - currentNormal * EPSILON_OFFSET;
+//              continueOrigin = currentPoint - currentNormal * EPSILON_OFFSET;
+                continueDir = currentIncomingDir;
+//              continueDir = currentIncomingDir;
+            } else if (effectiveMetallic >= 0.99 || effectiveRoughness < 0.05) {
+//          } else if (effectiveMetallic >= 0.99 || effectiveRoughness < 0.05) {
+                continueOrigin = currentPoint + currentNormal * EPSILON_OFFSET;
+//              continueOrigin = currentPoint + currentNormal * EPSILON_OFFSET;
+                continueDir = normalize(reflect(currentIncomingDir, currentNormal));
+//              continueDir = normalize(reflect(currentIncomingDir, currentNormal));
+            } else {
+//          } else {
+                continueOrigin = currentPoint + currentNormal * EPSILON_OFFSET;
+//              continueOrigin = currentPoint + currentNormal * EPSILON_OFFSET;
+                float3 continueDirUnnormalized = currentNormal + randomUnitVector();
+//              float3 continueDirUnnormalized = currentNormal + randomUnitVector();
+                continueDir = (dot(continueDirUnnormalized, continueDirUnnormalized) > 1.0e-6) ? normalize(continueDirUnnormalized) : currentNormal;
+//              continueDir = (dot(continueDirUnnormalized, continueDirUnnormalized) > 1.0e-6) ? normalize(continueDirUnnormalized) : currentNormal;
+            }
+//          }
 
             float3 nextPoint;
 //          float3 nextPoint;
@@ -1312,8 +1346,8 @@
 //          float2 nextTexcoord;
             float nextDistance;
 //          float nextDistance;
-            if (!traverseClosestHit(currentPoint + currentNormal * EPSILON_OFFSET, continueDir, INF, nextPoint, nextNormal, nextTriangle, nextTexcoord, nextDistance)) break;
-//          if (!traverseClosestHit(currentPoint + currentNormal * EPSILON_OFFSET, continueDir, INF, nextPoint, nextNormal, nextTriangle, nextTexcoord, nextDistance)) break;
+            if (!traverseClosestHit(continueOrigin, continueDir, INF, nextPoint, nextNormal, nextTriangle, nextTexcoord, nextDistance)) break;
+//          if (!traverseClosestHit(continueOrigin, continueDir, INF, nextPoint, nextNormal, nextTriangle, nextTexcoord, nextDistance)) break;
             if (nextTriangle < 0) break;
 //          if (nextTriangle < 0) break;
 

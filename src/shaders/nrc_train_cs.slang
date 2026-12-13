@@ -97,6 +97,10 @@
 //  groupshared uint shared_record_offset;
     groupshared uint shared_record_stride;
 //  groupshared uint shared_record_stride;
+    groupshared uint shared_base_adam_step;
+//  groupshared uint shared_base_adam_step;
+    groupshared uint shared_trained_frames;
+//  groupshared uint shared_trained_frames;
 
     static const uint OUTPUT_GRADIENT_OFFSET = 4u * RECORDS_PER_CHUNK * 4u;
 //  static const uint OUTPUT_GRADIENT_OFFSET = 4u * RECORDS_PER_CHUNK * 4u;
@@ -473,6 +477,10 @@
 //          }
             shared_record_stride = stride;
 //          shared_record_stride = stride;
+            shared_base_adam_step = trainingRecordCounter[1];
+//          shared_base_adam_step = trainingRecordCounter[1];
+            shared_trained_frames = trainingRecordCounter[2];
+//          shared_trained_frames = trainingRecordCounter[2];
         }
 //      }
 
@@ -509,6 +517,10 @@
 //      uint recordOffset = shared_record_offset;
         uint recordStride = shared_record_stride;
 //      uint recordStride = shared_record_stride;
+        uint baseAdamStep = shared_base_adam_step;
+//      uint baseAdamStep = shared_base_adam_step;
+        uint trainedFrames = shared_trained_frames;
+//      uint trainedFrames = shared_trained_frames;
         // No records gathered: there is nothing to train on, and the network and its EMA copy stay exactly as they are.
 //      // No records gathered: there is nothing to train on, and the network and its EMA copy stay exactly as they are.
         // maxRecords comes from shared memory, so this exit is uniform across the workgroup.
@@ -747,8 +759,10 @@
 
             // Apply Adam Optimizer step for all aggregated parameters
 //          // Apply Adam Optimizer step for all aggregated parameters
-            float globalTrainingStep = min(float(uTrainingStep * TRAINING_STEPS + step) + 1.0, 50000.0);
-//          float globalTrainingStep = min(float(uTrainingStep * TRAINING_STEPS + step) + 1.0, 50000.0);
+            // Track actual cumulative GPU Adam steps so adaptive step counts and empty frames stay synchronized with m/v.
+//          // Track actual cumulative GPU Adam steps so adaptive step counts and empty frames stay synchronized with m/v.
+            float globalTrainingStep = min(float(baseAdamStep + step) + 1.0, 50000.0);
+//          float globalTrainingStep = min(float(baseAdamStep + step) + 1.0, 50000.0);
             float biasCorrection1 = 1.0 - pow(0.9, globalTrainingStep);
 //          float biasCorrection1 = 1.0 - pow(0.9, globalTrainingStep);
             float biasCorrection2 = 1.0 - pow(0.99, globalTrainingStep);
@@ -789,10 +803,10 @@
 
         // Store trained active weights and update Exponential Moving Average (EMA) weights.
 //      // Store trained active weights and update Exponential Moving Average (EMA) weights.
-        // Warmup-adaptive blend (1/(step+1) floored at 0.05) avoids 100-frame lag right after scene reset while preserving steady-state 0.05 EMA.
-//      // Warmup-adaptive blend (1/(step+1) floored at 0.05) avoids 100-frame lag right after scene reset while preserving steady-state 0.05 EMA.
-        float emaBlend = max(0.05, 1.0 / float(uTrainingStep + 1u));
-//      float emaBlend = max(0.05, 1.0 / float(uTrainingStep + 1u));
+        // Warmup-adaptive blend (1/(trainedFrames+1) floored at 0.05) avoids lag after reset and stays warm across empty frames.
+//      // Warmup-adaptive blend (1/(trainedFrames+1) floored at 0.05) avoids lag after reset and stays warm across empty frames.
+        float emaBlend = max(0.05, 1.0 / float(trainedFrames + 1u));
+//      float emaBlend = max(0.05, 1.0 / float(trainedFrames + 1u));
         float emaDecay = 1.0 - emaBlend;
 //      float emaDecay = 1.0 - emaBlend;
         for (uint segment = localIndex; segment < NRC_NETWORK_FLOAT4_COUNT; segment += THREAD_COUNT) {
@@ -822,6 +836,10 @@
 //      if (localIndex == 0u) {
             trainingRecordCounter[0] = 0u;
 //          trainingRecordCounter[0] = 0u;
+            trainingRecordCounter[1] = min(baseAdamStep + effectiveSteps, 50000u);
+//          trainingRecordCounter[1] = min(baseAdamStep + effectiveSteps, 50000u);
+            trainingRecordCounter[2] = min(trainedFrames + 1u, 100000u);
+//          trainingRecordCounter[2] = min(trainedFrames + 1u, 100000u);
         }
 //      }
     }

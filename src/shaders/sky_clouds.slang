@@ -182,8 +182,8 @@
 //  // integrate between one another instead of banding.
     public float4 marchSkyClouds(float3 rayDirection, int stepCount, float stepJitter) {
 //  public float4 marchSkyClouds(float3 rayDirection, int stepCount, float stepJitter) {
-        if (rayDirection.y <= 0.0 || uSkyCloudCoverage <= 0.0 || uSkyCloudDensity <= 0.0) {
-//      if (rayDirection.y <= 0.0 || uSkyCloudCoverage <= 0.0 || uSkyCloudDensity <= 0.0) {
+        if (!(rayDirection.y > 0.0) || !(uSkyCloudCoverage > 0.0) || !(uSkyCloudDensity > 0.0)) {
+//      if (!(rayDirection.y > 0.0) || !(uSkyCloudCoverage > 0.0) || !(uSkyCloudDensity > 0.0)) {
             return float4(0.0, 0.0, 0.0, 1.0);
 //          return float4(0.0, 0.0, 0.0, 1.0);
         }

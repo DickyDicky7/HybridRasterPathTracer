@@ -736,10 +736,10 @@ class HybridRenderer:
         self.ssbo_nrc_training_records: wgpu.GPUBuffer = self.create_buffer(data=np.zeros(8192 * 9, dtype=np.float32).tobytes(), label="nrc training records")
 #       self.ssbo_nrc_training_records: wgpu.GPUBuffer = self.create_buffer(data=np.zeros(8192 * 9, dtype=np.float32).tobytes(), label="nrc training records")
 
-        # 7. NRC Training Counter Buffer: 1 uint32 atomic counter
-#       # 7. NRC Training Counter Buffer: 1 uint32 atomic counter
-        self.ssbo_nrc_training_count: wgpu.GPUBuffer = self.create_buffer(data=np.zeros(1, dtype=np.uint32).tobytes(), label="nrc training count")
-#       self.ssbo_nrc_training_count: wgpu.GPUBuffer = self.create_buffer(data=np.zeros(1, dtype=np.uint32).tobytes(), label="nrc training count")
+        # 7. NRC Training Counter Buffer: [0] per-frame record count, [1] cumulative Adam steps, [2] non-empty trained frames
+#       # 7. NRC Training Counter Buffer: [0] per-frame record count, [1] cumulative Adam steps, [2] non-empty trained frames
+        self.ssbo_nrc_training_count: wgpu.GPUBuffer = self.create_buffer(data=np.zeros(3, dtype=np.uint32).tobytes(), label="nrc training count")
+#       self.ssbo_nrc_training_count: wgpu.GPUBuffer = self.create_buffer(data=np.zeros(3, dtype=np.uint32).tobytes(), label="nrc training count")
 
         self.reset_neural_cache_weights()
 #       self.reset_neural_cache_weights()
@@ -1694,8 +1694,8 @@ class HybridRenderer:
 #       initialize_layer(1088, 16, 3)
         self.device.queue.write_buffer(self.ssbo_nrc_weights, 0, initial_weights.tobytes())
 #       self.device.queue.write_buffer(self.ssbo_nrc_weights, 0, initial_weights.tobytes())
-        self.device.queue.write_buffer(self.ssbo_nrc_training_count, 0, np.zeros(1, dtype=np.uint32).tobytes())
-#       self.device.queue.write_buffer(self.ssbo_nrc_training_count, 0, np.zeros(1, dtype=np.uint32).tobytes())
+        self.device.queue.write_buffer(self.ssbo_nrc_training_count, 0, np.zeros(3, dtype=np.uint32).tobytes())
+#       self.device.queue.write_buffer(self.ssbo_nrc_training_count, 0, np.zeros(3, dtype=np.uint32).tobytes())
         self.nrc_training_step = 0
 #       self.nrc_training_step = 0
 
@@ -1935,6 +1935,15 @@ class HybridRenderer:
         filter: pyoidn.Filter = pyoidn.Filter(device=self.oidn_device, filter_type=pyoidn.OIDN_FILTER_TYPE_RT)
 #       filter: pyoidn.Filter = pyoidn.Filter(device=self.oidn_device, filter_type=pyoidn.OIDN_FILTER_TYPE_RT)
 
+        # Sanitize inputs so a single NaN/Inf texel cannot corrupt OIDN's HDR UNet pass
+#       # Sanitize inputs so a single NaN/Inf texel cannot corrupt OIDN's HDR UNet pass
+        color_arr = np.ascontiguousarray(np.nan_to_num(color_arr, nan=0.0, posinf=0.0, neginf=0.0), dtype=np.float32)
+#       color_arr = np.ascontiguousarray(np.nan_to_num(color_arr, nan=0.0, posinf=0.0, neginf=0.0), dtype=np.float32)
+        albedo_arr = np.ascontiguousarray(np.nan_to_num(albedo_arr, nan=0.0, posinf=0.0, neginf=0.0), dtype=np.float32)
+#       albedo_arr = np.ascontiguousarray(np.nan_to_num(albedo_arr, nan=0.0, posinf=0.0, neginf=0.0), dtype=np.float32)
+        normal_arr = np.ascontiguousarray(np.nan_to_num(normal_arr, nan=0.0, posinf=0.0, neginf=0.0), dtype=np.float32)
+#       normal_arr = np.ascontiguousarray(np.nan_to_num(normal_arr, nan=0.0, posinf=0.0, neginf=0.0), dtype=np.float32)
+
         # We rely on default strides (0) which OIDN interprets as packed
 #       # We rely on default strides (0) which OIDN interprets as packed
         filter.set_image(name=pyoidn.OIDN_IMAGE_COLOR, data=color_arr, data_format=pyoidn.OIDN_FORMAT_FLOAT3, width=w, height=h)
@@ -1970,10 +1979,10 @@ class HybridRenderer:
         # print(f"OIDN Output Range: {np.min(output_arr)} - {np.max(output_arr)}")
 #       # print(f"OIDN Output Range: {np.min(output_arr)} - {np.max(output_arr)}")
 
-        # OIDN can emit slightly negative values; clamp so the tonemap toe and gamma pow stay well-defined
-#       # OIDN can emit slightly negative values; clamp so the tonemap toe and gamma pow stay well-defined
-        output_arr = np.maximum(output_arr, 0.0)
-#       output_arr = np.maximum(output_arr, 0.0)
+        # OIDN can emit slightly negative or non-finite values; sanitize so the tonemap toe and gamma pow stay well-defined
+#       # OIDN can emit slightly negative or non-finite values; sanitize so the tonemap toe and gamma pow stay well-defined
+        output_arr = np.maximum(np.nan_to_num(output_arr, nan=0.0, posinf=0.0, neginf=0.0), 0.0)
+#       output_arr = np.maximum(np.nan_to_num(output_arr, nan=0.0, posinf=0.0, neginf=0.0), 0.0)
 
         # if np.allclose(output_arr, 0.5):
 #       # if np.allclose(output_arr, 0.5):
@@ -2053,8 +2062,8 @@ class HybridRenderer:
         w1 = 1.0 - w0 - w2
 #       w1 = 1.0 - w0 - w2
 
-        T = m * np.power(np.maximum(output_arr / m, 0.0), c) + b
-#       T = m * np.power(np.maximum(output_arr / m, 0.0), c) + b
+        T = m * np.power(np.clip(output_arr / m, 0.0, 1.0), c) + b
+#       T = m * np.power(np.clip(output_arr / m, 0.0, 1.0), c) + b
         S = P - (P - S1) * np.exp(CP * (output_arr - S0))
 #       S = P - (P - S1) * np.exp(CP * (output_arr - S0))
         L = m + a * (output_arr - m)
@@ -2183,8 +2192,8 @@ class HybridRenderer:
 #       # Halton sequence for x (base 2) and y (base 3)
         # Scale to [-0.5, 0.5] pixels
 #       # Scale to [-0.5, 0.5] pixels
-        if self.frame_count <= 1:
-#       if self.frame_count <= 1:
+        if self.frame_count <= 1 or self.render_mode != RenderMode.PATH_TRACE:
+#       if self.frame_count <= 1 or self.render_mode != RenderMode.PATH_TRACE:
             jitter_x: float = 0.0
 #           jitter_x: float = 0.0
             jitter_y: float = 0.0
@@ -2479,8 +2488,8 @@ class HybridRenderer:
             self.last_pixel_delta_v = pixel_delta_v_tuple
 #           self.last_pixel_delta_v = pixel_delta_v_tuple
 
-        shading_cam_key: tuple[typing.Any, ...] = (cam_pos_tuple, pixel_00_tuple, pixel_delta_u_tuple, pixel_delta_v_tuple, self.last_camera_position)
-#       shading_cam_key: tuple[typing.Any, ...] = (cam_pos_tuple, pixel_00_tuple, pixel_delta_u_tuple, pixel_delta_v_tuple, self.last_camera_position)
+        shading_cam_key: tuple[typing.Any, ...] = (cam_pos_tuple, pixel_00_tuple, pixel_delta_u_tuple, pixel_delta_v_tuple)
+#       shading_cam_key: tuple[typing.Any, ...] = (cam_pos_tuple, pixel_00_tuple, pixel_delta_u_tuple, pixel_delta_v_tuple)
         if self.last_uploaded_shading_cam != shading_cam_key:
 #       if self.last_uploaded_shading_cam != shading_cam_key:
             if "uCameraGlobalPosition" in self.program_shading:
@@ -2495,10 +2504,6 @@ class HybridRenderer:
 #               self.program_shading["uPixelDeltaU"] = pixel_delta_u_tuple
                 self.program_shading["uPixelDeltaV"] = pixel_delta_v_tuple
 #               self.program_shading["uPixelDeltaV"] = pixel_delta_v_tuple
-            if "uPreviousCameraPosition" in self.program_shading and self.last_camera_position is not None:
-#           if "uPreviousCameraPosition" in self.program_shading and self.last_camera_position is not None:
-                self.program_shading["uPreviousCameraPosition"] = self.last_camera_position
-#               self.program_shading["uPreviousCameraPosition"] = self.last_camera_position
             self.last_uploaded_shading_cam = shading_cam_key
 #           self.last_uploaded_shading_cam = shading_cam_key
 
@@ -2506,14 +2511,6 @@ class HybridRenderer:
 #       if "uJitter" in self.program_shading:
             self.program_shading["uJitter"] = (jitter_x, jitter_y)
 #           self.program_shading["uJitter"] = (jitter_x, jitter_y)
-        if "uPreviousTransformViewProjection" in self.program_shading and self.last_view_proj_matrix is not None:
-#       if "uPreviousTransformViewProjection" in self.program_shading and self.last_view_proj_matrix is not None:
-            self.program_shading.write("uPreviousTransformViewProjection", self.last_view_proj_matrix.astype(dtype=np.float32).tobytes())
-#           self.program_shading.write("uPreviousTransformViewProjection", self.last_view_proj_matrix.astype(dtype=np.float32).tobytes())
-        if "uResetHistory" in self.program_shading:
-#       if "uResetHistory" in self.program_shading:
-            self.program_shading["uResetHistory"] = self.is_scene_reset
-#           self.program_shading["uResetHistory"] = self.is_scene_reset
 
         shader_resources: dict[str, typing.Any] = self.get_shader_resources()
 #       shader_resources: dict[str, typing.Any] = self.get_shader_resources()

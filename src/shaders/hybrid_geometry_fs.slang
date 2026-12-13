@@ -84,8 +84,12 @@
         output.outGeometryGlobalPosition = float4(input.inGeometryGlobalPosition, float(globalTriIdx + 1));
 //      output.outGeometryGlobalPosition = float4(input.inGeometryGlobalPosition, float(globalTriIdx + 1));
 
-        output.outGeometryGlobalNormal = float4(normalize(input.inGeometryGlobalNormal), input.inGeometryUV.x);
-//      output.outGeometryGlobalNormal = float4(normalize(input.inGeometryGlobalNormal), input.inGeometryUV.x);
+        float normalLenSq = dot(input.inGeometryGlobalNormal, input.inGeometryGlobalNormal);
+//      float normalLenSq = dot(input.inGeometryGlobalNormal, input.inGeometryGlobalNormal);
+        float3 safeNormal = (normalLenSq > 1.0e-12) ? (input.inGeometryGlobalNormal * rsqrt(normalLenSq)) : float3(0.0, 1.0, 0.0);
+//      float3 safeNormal = (normalLenSq > 1.0e-12) ? (input.inGeometryGlobalNormal * rsqrt(normalLenSq)) : float3(0.0, 1.0, 0.0);
+        output.outGeometryGlobalNormal = float4(safeNormal, input.inGeometryUV.x);
+//      output.outGeometryGlobalNormal = float4(safeNormal, input.inGeometryUV.x);
 
         Material mat = materials[input.vMaterialIndex];
 //      Material mat = materials[input.vMaterialIndex];
@@ -110,8 +114,12 @@
         output.outGeometryAlbedo = float4(finalAlbedo, 1.0);
 //      output.outGeometryAlbedo = float4(finalAlbedo, 1.0);
 
-        output.outGeometryGlobalTangent = float4(normalize(input.inGeometryGlobalTangent), input.inGeometryUV.y);
-//      output.outGeometryGlobalTangent = float4(normalize(input.inGeometryGlobalTangent), input.inGeometryUV.y);
+        float tangentLenSq = dot(input.inGeometryGlobalTangent, input.inGeometryGlobalTangent);
+//      float tangentLenSq = dot(input.inGeometryGlobalTangent, input.inGeometryGlobalTangent);
+        float3 safeTangent = (tangentLenSq > 1.0e-12) ? (input.inGeometryGlobalTangent * rsqrt(tangentLenSq)) : float3(1.0, 0.0, 0.0);
+//      float3 safeTangent = (tangentLenSq > 1.0e-12) ? (input.inGeometryGlobalTangent * rsqrt(tangentLenSq)) : float3(1.0, 0.0, 0.0);
+        output.outGeometryGlobalTangent = float4(safeTangent, input.inGeometryUV.y);
+//      output.outGeometryGlobalTangent = float4(safeTangent, input.inGeometryUV.y);
         return output;
 //      return output;
     }

@@ -407,8 +407,8 @@
 //      float cosPolar = rand() * 2.0 - 1.0;
         float azimuthAngle = rand() * 2.0 * PI;
 //      float azimuthAngle = rand() * 2.0 * PI;
-        float sinPolarRadius = sqrt(1.0 - cosPolar * cosPolar);
-//      float sinPolarRadius = sqrt(1.0 - cosPolar * cosPolar);
+        float sinPolarRadius = sqrt(max(0.0, 1.0 - cosPolar * cosPolar));
+//      float sinPolarRadius = sqrt(max(0.0, 1.0 - cosPolar * cosPolar));
         float directionX = sinPolarRadius * cos(azimuthAngle);
 //      float directionX = sinPolarRadius * cos(azimuthAngle);
         float directionY = sinPolarRadius * sin(azimuthAngle);
@@ -980,6 +980,20 @@
 //          if (interpolatedNormalLenSq > 1.0e-12) {
                 closestHitResult.hitSurfaceNormal = interpolatedNormal * rsqrt(interpolatedNormalLenSq);
 //              closestHitResult.hitSurfaceNormal = interpolatedNormal * rsqrt(interpolatedNormalLenSq);
+            } else {
+//          } else {
+                float3 v0 = vertices[vertexBaseIndex + 0].positionAndTexcoordU.xyz;
+//              float3 v0 = vertices[vertexBaseIndex + 0].positionAndTexcoordU.xyz;
+                float3 v1 = vertices[vertexBaseIndex + 1].positionAndTexcoordU.xyz;
+//              float3 v1 = vertices[vertexBaseIndex + 1].positionAndTexcoordU.xyz;
+                float3 v2 = vertices[vertexBaseIndex + 2].positionAndTexcoordU.xyz;
+//              float3 v2 = vertices[vertexBaseIndex + 2].positionAndTexcoordU.xyz;
+                float3 geoFaceNormal = cross(v1 - v0, v2 - v0);
+//              float3 geoFaceNormal = cross(v1 - v0, v2 - v0);
+                float geoFaceNormalLenSq = dot(geoFaceNormal, geoFaceNormal);
+//              float geoFaceNormalLenSq = dot(geoFaceNormal, geoFaceNormal);
+                closestHitResult.hitSurfaceNormal = (geoFaceNormalLenSq > 1.0e-12) ? (geoFaceNormal * rsqrt(geoFaceNormalLenSq)) : float3(0.0, 1.0, 0.0);
+//              closestHitResult.hitSurfaceNormal = (geoFaceNormalLenSq > 1.0e-12) ? (geoFaceNormal * rsqrt(geoFaceNormalLenSq)) : float3(0.0, 1.0, 0.0);
             }
 //          }
 
@@ -1563,10 +1577,22 @@
                 // When [ sinTransmittedAngleSquared <= 1.0 ] then Refraction happened else Total Internal Reflection happened
 //              // When [ sinTransmittedAngleSquared <= 1.0 ] then Refraction happened else Total Internal Reflection happened
 
-                // Fresnel evaluated at the sampled microfacet angle (not the macro shading normal)
-//              // Fresnel evaluated at the sampled microfacet angle (not the macro shading normal)
-                float3 microfacetFresnel = schlickFresnel(cosIncidentAngleMicro, reflectanceAtNormalIncidence);
-//              float3 microfacetFresnel = schlickFresnel(cosIncidentAngleMicro, reflectanceAtNormalIncidence);
+                // Fresnel evaluated at the sampled microfacet angle: when exiting the denser medium (eta > 1)
+//              // Fresnel evaluated at the sampled microfacet angle: when exiting the denser medium (eta > 1)
+                // without TIR, Schlick's approximation uses the transmitted angle in the rarer medium so
+//              // without TIR, Schlick's approximation uses the transmitted angle in the rarer medium so
+                // reflectance rises smoothly to 1.0 as the critical angle is approached.
+//              // reflectance rises smoothly to 1.0 as the critical angle is approached.
+                float fresnelCosAngle = cosIncidentAngleMicro;
+//              float fresnelCosAngle = cosIncidentAngleMicro;
+                if (!hitResult.isFrontFaceHit && sinTransmittedAngleSquared <= 1.0) {
+//              if (!hitResult.isFrontFaceHit && sinTransmittedAngleSquared <= 1.0) {
+                    fresnelCosAngle = sqrt(max(0.0, 1.0 - sinTransmittedAngleSquared));
+//                  fresnelCosAngle = sqrt(max(0.0, 1.0 - sinTransmittedAngleSquared));
+                }
+//              }
+                float3 microfacetFresnel = schlickFresnel(fresnelCosAngle, reflectanceAtNormalIncidence);
+//              float3 microfacetFresnel = schlickFresnel(fresnelCosAngle, reflectanceAtNormalIncidence);
 
                 // NDF-sampled microfacet weight: G * |V.Hm| / (|N.V| * |N.Hm|), with the same Smith
 //              // NDF-sampled microfacet weight: G * |V.Hm| / (|N.V| * |N.Hm|), with the same Smith
@@ -1581,17 +1607,21 @@
                 float geometrySmithView = normalDotViewMicro / (normalDotViewMicro * (1.0 - smithGeometryK) + smithGeometryK);
 //              float geometrySmithView = normalDotViewMicro / (normalDotViewMicro * (1.0 - smithGeometryK) + smithGeometryK);
 
-                float branchProbability = (1.0 - specularSelectionProbability) * material.transmission;
-//              float branchProbability = (1.0 - specularSelectionProbability) * material.transmission;
-                // Include material.transmission * (1.0 - metallic) in the BSDF numerator so partial
-//              // Include material.transmission * (1.0 - metallic) in the BSDF numerator so partial
-                // transmission conserves energy without 1/transmission firefly spikes; TIR complements Path A's F with (1 - F).
-//              // transmission conserves energy without 1/transmission firefly spikes; TIR complements Path A's F with (1 - F).
-                float transmissionWeight = material.transmission * (1.0 - metallic) / max(branchProbability, EPSILON_MATH);
-//              float transmissionWeight = material.transmission * (1.0 - metallic) / max(branchProbability, EPSILON_MATH);
+                // material.transmission cancels between BSDF numerator and branch selection probability (1 - p_s) * T;
+//              // material.transmission cancels between BSDF numerator and branch selection probability (1 - p_s) * T;
+                // TIR complements Path A's F with (1 - F).
+//              // TIR complements Path A's F with (1 - F).
+                float transmissionWeight = (1.0 - metallic) / max(1.0 - specularSelectionProbability, EPSILON_MATH);
+//              float transmissionWeight = (1.0 - metallic) / max(1.0 - specularSelectionProbability, EPSILON_MATH);
 
                 if (sinTransmittedAngleSquared <= 1.0) {
 //              if (sinTransmittedAngleSquared <= 1.0) {
+                    if (dot(refractedDirection, hitResult.hitSurfaceNormal) >= 0.0 || dot(refractedDirection, shadingNormal) >= 0.0) {
+//                  if (dot(refractedDirection, hitResult.hitSurfaceNormal) >= 0.0 || dot(refractedDirection, shadingNormal) >= 0.0) {
+                        return false;
+//                      return false;
+                    }
+//                  }
                     outScatteredDirection = refractedDirection;
 //                  outScatteredDirection = refractedDirection;
                     // Reflection-form weight is exact for refraction too: Walter 2007's eta_t^2, D(Hm)
@@ -1610,6 +1640,12 @@
 //                  outAttenuation = (float3(1.0) - microfacetFresnel) * albedo * (microfacetWeight * transmissionWeight);
                 } else {
 //              } else {
+                    if (dot(reflectedDirection, hitResult.hitSurfaceNormal) <= 0.0 || dot(reflectedDirection, shadingNormal) <= 0.0) {
+//                  if (dot(reflectedDirection, hitResult.hitSurfaceNormal) <= 0.0 || dot(reflectedDirection, shadingNormal) <= 0.0) {
+                        return false;
+//                      return false;
+                    }
+//                  }
                     outScatteredDirection = reflectedDirection;
 //                  outScatteredDirection = reflectedDirection;
                     float normalDotLightMicro = max(dot(shadingNormal, reflectedDirection), EPSILON_DOT);
@@ -2002,8 +2038,12 @@
 //                  // branch above weighs medium and surface vertices against one light pdf.
                     float3 lightSampleNormal = randomUnitVector();
 //                  float3 lightSampleNormal = randomUnitVector();
-                    if (dot(lightSampleNormal, normalize(hitPoint - lightPosition)) < 0.0) lightSampleNormal = -lightSampleNormal;
-//                  if (dot(lightSampleNormal, normalize(hitPoint - lightPosition)) < 0.0) lightSampleNormal = -lightSampleNormal;
+                    float3 toScatter = hitPoint - lightPosition;
+//                  float3 toScatter = hitPoint - lightPosition;
+                    float toScatterLenSq = dot(toScatter, toScatter);
+//                  float toScatterLenSq = dot(toScatter, toScatter);
+                    if (toScatterLenSq > 1.0e-12 && dot(lightSampleNormal, toScatter) < 0.0) lightSampleNormal = -lightSampleNormal;
+//                  if (toScatterLenSq > 1.0e-12 && dot(lightSampleNormal, toScatter) < 0.0) lightSampleNormal = -lightSampleNormal;
                     float3 sampledLightPoint = lightPosition + lightSampleNormal * lightRadius;
 //                  float3 sampledLightPoint = lightPosition + lightSampleNormal * lightRadius;
                     float3 shadowRayDirection = sampledLightPoint - hitPoint;
@@ -2012,8 +2052,10 @@
 //                  float actualDistanceToLight = length(shadowRayDirection);
                     float clampedDistanceToLight = max(actualDistanceToLight, lightRadius + 0.05);
 //                  float clampedDistanceToLight = max(actualDistanceToLight, lightRadius + 0.05);
-                    shadowRayDirection = normalize(shadowRayDirection);
-//                  shadowRayDirection = normalize(shadowRayDirection);
+                    if (actualDistanceToLight > EPSILON_OFFSET * 2.0) {
+//                  if (actualDistanceToLight > EPSILON_OFFSET * 2.0) {
+                    shadowRayDirection /= actualDistanceToLight;
+//                  shadowRayDirection /= actualDistanceToLight;
                     float cosLightAngle = dot(lightSampleNormal, -shadowRayDirection);
 //                  float cosLightAngle = dot(lightSampleNormal, -shadowRayDirection);
                     if (cosLightAngle > 0.0) {
@@ -2034,18 +2076,28 @@
 //                      if (!traverseBVHAnyHit(shadowRay, shadowInterval)) {
                             float shadowTransmittance = estimateMediumTransmittance<ShadingRandom>(hitPoint, shadowRayDirection, actualDistanceToLight);
 //                          float shadowTransmittance = estimateMediumTransmittance<ShadingRandom>(hitPoint, shadowRayDirection, actualDistanceToLight);
-                            float lightSurfaceArea = 2.0 * PI * lightRadius * lightRadius;
-//                          float lightSurfaceArea = 2.0 * PI * lightRadius * lightRadius;
+                            float lightSurfaceArea = max(2.0 * PI * lightRadius * lightRadius, 1.0e-5);
+//                          float lightSurfaceArea = max(2.0 * PI * lightRadius * lightRadius, 1.0e-5);
                             float pdfLightArea = uPointLights[selectedLightIndex].pdf / lightSurfaceArea;
 //                          float pdfLightArea = uPointLights[selectedLightIndex].pdf / lightSurfaceArea;
                             float lightPdfSolidAngle = (pdfLightArea * clampedDistanceToLight * clampedDistanceToLight) / max(cosLightAngle, 1.0e-5);
 //                          float lightPdfSolidAngle = (pdfLightArea * clampedDistanceToLight * clampedDistanceToLight) / max(cosLightAngle, 1.0e-5);
                             float phaseValue = henyeyGreenstein(dot(currentRay.direction, shadowRayDirection), mediumAnisotropy);
 //                          float phaseValue = henyeyGreenstein(dot(currentRay.direction, shadowRayDirection), mediumAnisotropy);
-                            float sumOfSquaredPdfs = lightPdfSolidAngle * lightPdfSolidAngle + phaseValue * phaseValue;
-//                          float sumOfSquaredPdfs = lightPdfSolidAngle * lightPdfSolidAngle + phaseValue * phaseValue;
-                            float misWeightNee = (sumOfSquaredPdfs > 0.0) ? (lightPdfSolidAngle * lightPdfSolidAngle) / sumOfSquaredPdfs : 0.0;
-//                          float misWeightNee = (sumOfSquaredPdfs > 0.0) ? (lightPdfSolidAngle * lightPdfSolidAngle) / sumOfSquaredPdfs : 0.0;
+                            float maxPdf = max(lightPdfSolidAngle, phaseValue);
+//                          float maxPdf = max(lightPdfSolidAngle, phaseValue);
+                            float misWeightNee = 0.0;
+//                          float misWeightNee = 0.0;
+                            if (maxPdf > 0.0) {
+//                          if (maxPdf > 0.0) {
+                                float scaledLightPdf = lightPdfSolidAngle / maxPdf;
+//                              float scaledLightPdf = lightPdfSolidAngle / maxPdf;
+                                float scaledPhasePdf = phaseValue / maxPdf;
+//                              float scaledPhasePdf = phaseValue / maxPdf;
+                                misWeightNee = (scaledLightPdf * scaledLightPdf) / (scaledLightPdf * scaledLightPdf + scaledPhasePdf * scaledPhasePdf);
+//                              misWeightNee = (scaledLightPdf * scaledLightPdf) / (scaledLightPdf * scaledLightPdf + scaledPhasePdf * scaledPhasePdf);
+                            }
+//                          }
                             float3 directLight = uPointLights[selectedLightIndex].color * phaseValue * shadowTransmittance * misWeightNee / max(lightPdfSolidAngle, NEE_PDF_EPSILON);
 //                          float3 directLight = uPointLights[selectedLightIndex].color * phaseValue * shadowTransmittance * misWeightNee / max(lightPdfSolidAngle, NEE_PDF_EPSILON);
                             if (any(isnan(directLight)) || any(isinf(directLight))) {
@@ -2062,6 +2114,8 @@
 //                          accumulatedColor += attenuation * mediumAlbedo * directLight;
                         }
 //                      }
+                    }
+//                  }
                     }
 //                  }
                 }

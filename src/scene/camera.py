@@ -46,10 +46,10 @@ class Camera:
 #       # This allows smooth rotation updates using Euler angles in the update loop.
         direction: rr.Vector3 = rr.vector.normalize(self.look_at - self.look_from)
 #       direction: rr.Vector3 = rr.vector.normalize(self.look_at - self.look_from)
-        self.yaw = np.arctan2(direction[2], direction[0])
-#       self.yaw = np.arctan2(direction[2], direction[0])
-        self.pitch = float(np.arcsin(np.clip(direction[1], -1.0, 1.0)))
-#       self.pitch = float(np.arcsin(np.clip(direction[1], -1.0, 1.0)))
+        self.yaw = float(np.arctan2(direction[2], direction[0]))
+#       self.yaw = float(np.arctan2(direction[2], direction[0]))
+        self.pitch = max(-np.pi/2 + 0.1, min(np.pi/2 - 0.1, float(np.arcsin(np.clip(direction[1], -1.0, 1.0)))))
+#       self.pitch = max(-np.pi/2 + 0.1, min(np.pi/2 - 0.1, float(np.arcsin(np.clip(direction[1], -1.0, 1.0)))))
 
         self.base_projection: rr.Matrix44 = rr.Matrix44.perspective_projection(
 #       self.base_projection: rr.Matrix44 = rr.Matrix44.perspective_projection(
@@ -63,8 +63,8 @@ class Camera:
 #           far=self.far,
         )
 #       )
-        self._cached_angles: tuple[float, float] | None = None
-#       self._cached_angles: tuple[float, float] | None = None
+        self._cached_angles: tuple[float, float, bytes] | None = None
+#       self._cached_angles: tuple[float, float, bytes] | None = None
         self._cached_view_pose: tuple[bytes, bytes, bytes] | None = None
 #       self._cached_view_pose: tuple[bytes, bytes, bytes] | None = None
         self._cached_view_matrix: rr.Matrix44 | None = None
@@ -83,8 +83,8 @@ class Camera:
 
     def update(self, frame_time: float, key_state: dict[str, bool]) -> None:
 #   def update(self, frame_time: float, key_state: dict[str, bool]) -> None:
-        if self._cached_angles == (self.yaw, self.pitch) and not any(key_state.values()):
-#       if self._cached_angles == (self.yaw, self.pitch) and not any(key_state.values()):
+        if self._cached_angles == (self.yaw, self.pitch, self.look_from.tobytes()) and not any(key_state.values()):
+#       if self._cached_angles == (self.yaw, self.pitch, self.look_from.tobytes()) and not any(key_state.values()):
             return
 #           return
         # Rotation from Keys
@@ -147,8 +147,8 @@ class Camera:
 #       # Re-calculate LookAt for Matrix
         self.look_at = self.look_from + forward
 #       self.look_at = self.look_from + forward
-        self._cached_angles = (self.yaw, self.pitch)
-#       self._cached_angles = (self.yaw, self.pitch)
+        self._cached_angles = (self.yaw, self.pitch, self.look_from.tobytes())
+#       self._cached_angles = (self.yaw, self.pitch, self.look_from.tobytes())
         pass
 #       pass
 
