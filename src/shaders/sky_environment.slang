@@ -98,6 +98,14 @@
         return lerp(float3(0.1), float3(0.5, 0.7, 1.0), verticalBlend);
 //      return lerp(float3(0.1), float3(0.5, 0.7, 1.0), verticalBlend);
         */
+        // Cloud-like ground: Replace the bottom with a bright, vivid white-blue deck (skip upper-sky exp when below horizon)
+//      // Cloud-like ground: Replace the bottom with a bright, vivid white-blue deck (skip upper-sky exp when below horizon)
+        if (rayDirection.y < 0.0) {
+//      if (rayDirection.y < 0.0) {
+            return lerp(float3(0.9, 0.95, 1.0), float3(0.98, 0.99, 1.0), sqrt(-rayDirection.y));
+//          return lerp(float3(0.9, 0.95, 1.0), float3(0.98, 0.99, 1.0), sqrt(-rayDirection.y));
+        }
+//      }
         // Fallback: procedural atmospheric sky
 //      // Fallback: procedural atmospheric sky
         // Rayleigh Gradient: Approximates scattering of blue wavelengths, deeper at zenith
@@ -106,12 +114,8 @@
 //      float3 skyColor = float3(0.2, 0.45, 0.9) - rayDirection.y * 0.25 * float3(1.0, 0.5, 1.2) + 0.1 * float3(1.0);
         // Mie Scattering: Exponential horizon haze due to higher atmospheric density
 //      // Mie Scattering: Exponential horizon haze due to higher atmospheric density
-        skyColor = lerp(skyColor, float3(0.9, 0.95, 1.0), exp(-15.0 * max(rayDirection.y, 0.0)));
-//      skyColor = lerp(skyColor, float3(0.9, 0.95, 1.0), exp(-15.0 * max(rayDirection.y, 0.0)));
-        // Cloud-like ground: Replace the bottom with a bright, vivid white-blue deck
-//      // Cloud-like ground: Replace the bottom with a bright, vivid white-blue deck
-        if (rayDirection.y < 0.0) skyColor = lerp(float3(0.9, 0.95, 1.0), float3(0.98, 0.99, 1.0), pow(abs(rayDirection.y), 0.5));
-//      if (rayDirection.y < 0.0) skyColor = lerp(float3(0.9, 0.95, 1.0), float3(0.98, 0.99, 1.0), pow(abs(rayDirection.y), 0.5));
+        skyColor = lerp(skyColor, float3(0.9, 0.95, 1.0), exp(-15.0 * rayDirection.y));
+//      skyColor = lerp(skyColor, float3(0.9, 0.95, 1.0), exp(-15.0 * rayDirection.y));
         return skyColor;
 //      return skyColor;
     }

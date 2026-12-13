@@ -138,16 +138,6 @@
     StructuredBuffer<float> neuralNetworkWeights;
 //  StructuredBuffer<float> neuralNetworkWeights;
 
-    // NRC Training Records Buffer (up to 8192 records of 9 floats)
-//  // NRC Training Records Buffer (up to 8192 records of 9 floats)
-    StructuredBuffer<float> nrcTrainingRecords;
-//  StructuredBuffer<float> nrcTrainingRecords;
-
-    // NRC Training Atomic Counter
-//  // NRC Training Atomic Counter
-    StructuredBuffer<uint> trainingRecordCounter;
-//  StructuredBuffer<uint> trainingRecordCounter;
-
     struct Ray {
 //  struct Ray {
         float3 origin; // ray start point in world space
@@ -1540,16 +1530,16 @@
             float3 specularReflectedDirection = reflectPrincipled(incomingRay.direction, microfacetNormal);
 //          float3 specularReflectedDirection = reflectPrincipled(incomingRay.direction, microfacetNormal);
 
+            // Reject microfacet reflections falling below the shading hemisphere before normal-map horizon folding so flat rough surfaces stay energy-conserving.
+//          // Reject microfacet reflections falling below the shading hemisphere before normal-map horizon folding so flat rough surfaces stay energy-conserving.
+            if (dot(specularReflectedDirection, shadingNormal) <= 0.0) return false;
+//          if (dot(specularReflectedDirection, shadingNormal) <= 0.0) return false;
             if (dot(specularReflectedDirection, hitResult.hitSurfaceNormal) <= 0.0) {
 //          if (dot(specularReflectedDirection, hitResult.hitSurfaceNormal) <= 0.0) {
                 specularReflectedDirection = normalize(specularReflectedDirection - 2.0 * dot(specularReflectedDirection, hitResult.hitSurfaceNormal) * hitResult.hitSurfaceNormal);
 //              specularReflectedDirection = normalize(specularReflectedDirection - 2.0 * dot(specularReflectedDirection, hitResult.hitSurfaceNormal) * hitResult.hitSurfaceNormal);
-            }
-//          }
-            if (dot(specularReflectedDirection, shadingNormal) <= 0.0) {
-//          if (dot(specularReflectedDirection, shadingNormal) <= 0.0) {
-                specularReflectedDirection = normalize(specularReflectedDirection + hitResult.hitSurfaceNormal * 0.2);
-//              specularReflectedDirection = normalize(specularReflectedDirection + hitResult.hitSurfaceNormal * 0.2);
+                if (dot(specularReflectedDirection, shadingNormal) <= 0.0) return false;
+//              if (dot(specularReflectedDirection, shadingNormal) <= 0.0) return false;
             }
 //          }
             outScatteredDirection = specularReflectedDirection;

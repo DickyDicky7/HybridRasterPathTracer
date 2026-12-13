@@ -44,8 +44,22 @@ class Camera:
 #       # Convert the initial Cartesian direction vector into Spherical Coordinates (Yaw, Pitch).
         # This allows smooth rotation updates using Euler angles in the update loop.
 #       # This allows smooth rotation updates using Euler angles in the update loop.
-        direction: rr.Vector3 = rr.vector.normalize(self.look_at - self.look_from)
-#       direction: rr.Vector3 = rr.vector.normalize(self.look_at - self.look_from)
+        # Guard degenerate position == look_at so normalization never yields NaN camera rays or view matrices.
+#       # Guard degenerate position == look_at so normalization never yields NaN camera rays or view matrices.
+        view_delta: rr.Vector3 = self.look_at - self.look_from
+#       view_delta: rr.Vector3 = self.look_at - self.look_from
+        view_length: float = float(np.linalg.norm(view_delta))
+#       view_length: float = float(np.linalg.norm(view_delta))
+        if view_length > 1.0e-8:
+#       if view_length > 1.0e-8:
+            direction: rr.Vector3 = rr.Vector3(view_delta / view_length)
+#           direction: rr.Vector3 = rr.Vector3(view_delta / view_length)
+        else:
+#       else:
+            direction = rr.Vector3([0.0, 0.0, -1.0])
+#           direction = rr.Vector3([0.0, 0.0, -1.0])
+            self.look_at = self.look_from + direction
+#           self.look_at = self.look_from + direction
         self.yaw = float(np.arctan2(direction[2], direction[0]))
 #       self.yaw = float(np.arctan2(direction[2], direction[0]))
         self.pitch = max(-np.pi/2 + 0.1, min(np.pi/2 - 0.1, float(np.arcsin(np.clip(direction[1], -1.0, 1.0)))))
@@ -63,8 +77,8 @@ class Camera:
 #           far=self.far,
         )
 #       )
-        self._cached_angles: tuple[float, float, bytes] | None = None
-#       self._cached_angles: tuple[float, float, bytes] | None = None
+        self._cached_angles: tuple[float, float, bytes] | None = (self.yaw, self.pitch, self.look_from.tobytes())
+#       self._cached_angles: tuple[float, float, bytes] | None = (self.yaw, self.pitch, self.look_from.tobytes())
         self._cached_view_pose: tuple[bytes, bytes, bytes] | None = None
 #       self._cached_view_pose: tuple[bytes, bytes, bytes] | None = None
         self._cached_view_matrix: rr.Matrix44 | None = None
@@ -87,10 +101,14 @@ class Camera:
 #       if self._cached_angles == (self.yaw, self.pitch, self.look_from.tobytes()) and not any(key_state.values()):
             return
 #           return
+        # Clamp frame_time so multi-second pauses (e.g. CPU OIDN denoise or window drag) never teleport the camera.
+#       # Clamp frame_time so multi-second pauses (e.g. CPU OIDN denoise or window drag) never teleport the camera.
+        clamped_frame_time: float = max(0.0, min(float(frame_time), 0.1))
+#       clamped_frame_time: float = max(0.0, min(float(frame_time), 0.1))
         # Rotation from Keys
 #       # Rotation from Keys
-        rotation_speed: float = 2.0 * frame_time
-#       rotation_speed: float = 2.0 * frame_time
+        rotation_speed: float = 2.0 * clamped_frame_time
+#       rotation_speed: float = 2.0 * clamped_frame_time
         if key_state["LEFT"]: self.yaw -= rotation_speed
 #       if key_state["LEFT"]: self.yaw -= rotation_speed
         if key_state["RIGHT"]: self.yaw += rotation_speed
@@ -128,8 +146,8 @@ class Camera:
 
         # Movement
 #       # Movement
-        velocity: float = self.movement_speed * frame_time
-#       velocity: float = self.movement_speed * frame_time
+        velocity: float = self.movement_speed * clamped_frame_time
+#       velocity: float = self.movement_speed * clamped_frame_time
         if key_state["W"]: self.look_from += forward * velocity
 #       if key_state["W"]: self.look_from += forward * velocity
         if key_state["S"]: self.look_from -= forward * velocity

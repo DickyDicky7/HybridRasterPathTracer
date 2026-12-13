@@ -130,6 +130,12 @@
 //      float coverageThreshold = 1.0 - uSkyCloudCoverage;
         float coverage = clamp(remapValue(weather, coverageThreshold - 0.1, coverageThreshold + 0.25, 0.0, 1.0), 0.0, 1.0);
 //      float coverage = clamp(remapValue(weather, coverageThreshold - 0.1, coverageThreshold + 0.25, 0.0, 1.0), 0.0, 1.0);
+        if (coverage <= 0.0) {
+//      if (coverage <= 0.0) {
+            return 0.0;
+//          return 0.0;
+        }
+//      }
         // Coverage also lifts the tops, so thick patches tower and thin patches stay flat.
 //      // Coverage also lifts the tops, so thick patches tower and thin patches stay flat.
         float heightGradient = skyCloudHeightGradient(heightFraction / lerp(0.45, 1.0, coverage));
@@ -188,6 +194,14 @@
 //          return float4(0.0, 0.0, 0.0, 1.0);
         }
 //      }
+        float horizonFade = clamp(rayDirection.y * 12.0, 0.0, 1.0);
+//      float horizonFade = clamp(rayDirection.y * 12.0, 0.0, 1.0);
+        if (!(horizonFade >= 1.0e-3)) {
+//      if (!(horizonFade >= 1.0e-3)) {
+            return float4(0.0, 0.0, 0.0, 1.0);
+//          return float4(0.0, 0.0, 0.0, 1.0);
+        }
+//      }
         float3 planetCentreToObserver = float3(0.0, SKY_PLANET_RADIUS, 0.0);
 //      float3 planetCentreToObserver = float3(0.0, SKY_PLANET_RADIUS, 0.0);
         float marchStart = raySphereExitDistance(planetCentreToObserver, rayDirection, SKY_PLANET_RADIUS + SKY_CLOUD_LAYER_BOTTOM);
@@ -201,14 +215,14 @@
 
         float cosSunAngle = dot(rayDirection, SKY_SUN_DIRECTION);
 //      float cosSunAngle = dot(rayDirection, SKY_SUN_DIRECTION);
-        float octavePhase[SKY_CLOUD_SCATTERING_OCTAVES];
-//      float octavePhase[SKY_CLOUD_SCATTERING_OCTAVES];
-        for (int octave = 0; octave < SKY_CLOUD_SCATTERING_OCTAVES; octave++) {
-//      for (int octave = 0; octave < SKY_CLOUD_SCATTERING_OCTAVES; octave++) {
-            octavePhase[octave] = skyCloudPhase(cosSunAngle, pow(0.5, float(octave)));
-//          octavePhase[octave] = skyCloudPhase(cosSunAngle, pow(0.5, float(octave)));
-        }
-//      }
+        float weightedOctavePhase0 = skyCloudPhase(cosSunAngle, 1.0);
+//      float weightedOctavePhase0 = skyCloudPhase(cosSunAngle, 1.0);
+        float weightedOctavePhase1 = 0.5 * skyCloudPhase(cosSunAngle, 0.5);
+//      float weightedOctavePhase1 = 0.5 * skyCloudPhase(cosSunAngle, 0.5);
+        float weightedOctavePhase2 = 0.25 * skyCloudPhase(cosSunAngle, 0.25);
+//      float weightedOctavePhase2 = 0.25 * skyCloudPhase(cosSunAngle, 0.25);
+        float weightedOctavePhase3 = 0.125 * skyCloudPhase(cosSunAngle, 0.125);
+//      float weightedOctavePhase3 = 0.125 * skyCloudPhase(cosSunAngle, 0.125);
         // Isotropic ambient from the sky dome: brighter towards the tops, which see more of it.
 //      // Isotropic ambient from the sky dome: brighter towards the tops, which see more of it.
         // The dome is averaged towards its horizon haze, which dominates the irradiance a cloud receives.
@@ -219,21 +233,27 @@
 //      float3 ambientTop = skyDomeRadiance * 1.4;
         float3 ambientBottom = skyDomeRadiance * 0.5;
 //      float3 ambientBottom = skyDomeRadiance * 0.5;
+        const float invLayerThickness = 1.0 / (SKY_CLOUD_LAYER_TOP - SKY_CLOUD_LAYER_BOTTOM);
+//      const float invLayerThickness = 1.0 / (SKY_CLOUD_LAYER_TOP - SKY_CLOUD_LAYER_BOTTOM);
+        const float sunHeightRate = SKY_SUN_DIRECTION.y * invLayerThickness;
+//      const float sunHeightRate = SKY_SUN_DIRECTION.y * invLayerThickness;
 
         float3 inScattered = float3(0.0);
 //      float3 inScattered = float3(0.0);
         float transmittance = 1.0;
 //      float transmittance = 1.0;
-        float firstHitDistance = -1.0;
-//      float firstHitDistance = -1.0;
+        float weightedDistanceSum = 0.0;
+//      float weightedDistanceSum = 0.0;
+        float accumulatedOpacity = 0.0;
+//      float accumulatedOpacity = 0.0;
         for (int stepIndex = 0; stepIndex < stepCount; stepIndex++) {
 //      for (int stepIndex = 0; stepIndex < stepCount; stepIndex++) {
             float sampleDistance = marchStart + (float(stepIndex) + stepJitter) * stepLength;
 //          float sampleDistance = marchStart + (float(stepIndex) + stepJitter) * stepLength;
             float3 samplePosition = rayDirection * sampleDistance;
 //          float3 samplePosition = rayDirection * sampleDistance;
-            float heightFraction = (length(samplePosition + planetCentreToObserver) - SKY_PLANET_RADIUS - SKY_CLOUD_LAYER_BOTTOM) / (SKY_CLOUD_LAYER_TOP - SKY_CLOUD_LAYER_BOTTOM);
-//          float heightFraction = (length(samplePosition + planetCentreToObserver) - SKY_PLANET_RADIUS - SKY_CLOUD_LAYER_BOTTOM) / (SKY_CLOUD_LAYER_TOP - SKY_CLOUD_LAYER_BOTTOM);
+            float heightFraction = (length(samplePosition + planetCentreToObserver) - SKY_PLANET_RADIUS - SKY_CLOUD_LAYER_BOTTOM) * invLayerThickness;
+//          float heightFraction = (length(samplePosition + planetCentreToObserver) - SKY_PLANET_RADIUS - SKY_CLOUD_LAYER_BOTTOM) * invLayerThickness;
             float density = skyCloudDensity(samplePosition, heightFraction, true);
 //          float density = skyCloudDensity(samplePosition, heightFraction, true);
             if (density <= 0.0) {
@@ -242,39 +262,41 @@
 //              continue;
             }
 //          }
-            if (firstHitDistance < 0.0) {
-//          if (firstHitDistance < 0.0) {
-                firstHitDistance = sampleDistance;
-//              firstHitDistance = sampleDistance;
-            }
-//          }
             float extinction = density * uSkyCloudDensity;
 //          float extinction = density * uSkyCloudDensity;
 
-            // Light march towards the sun with geometrically growing steps.
-//          // Light march towards the sun with geometrically growing steps.
+            // Light march towards the sun with geometrically growing steps clipped smoothly to the cloud top.
+//          // Light march towards the sun with geometrically growing steps clipped smoothly to the cloud top.
+            // Over the ~2.5 km light march, planet curvature alters altitude by < 0.5 m (< 0.02%), so linear height avoids 5 sqrt() per step.
+//          // Over the ~2.5 km light march, planet curvature alters altitude by < 0.5 m (< 0.02%), so linear height avoids 5 sqrt() per step.
             float sunOpticalDepth = 0.0;
 //          float sunOpticalDepth = 0.0;
             float lightStepLength = SKY_CLOUD_LIGHT_FIRST_STEP;
 //          float lightStepLength = SKY_CLOUD_LIGHT_FIRST_STEP;
             float lightDistance = 0.0;
 //          float lightDistance = 0.0;
+            float maxLightDistance = max(0.0, (1.0 - heightFraction) / max(sunHeightRate, 1.0e-6));
+//          float maxLightDistance = max(0.0, (1.0 - heightFraction) / max(sunHeightRate, 1.0e-6));
             for (int lightStep = 0; lightStep < SKY_CLOUD_LIGHT_STEPS; lightStep++) {
 //          for (int lightStep = 0; lightStep < SKY_CLOUD_LIGHT_STEPS; lightStep++) {
-                float3 lightSamplePosition = samplePosition + SKY_SUN_DIRECTION * (lightDistance + 0.5 * lightStepLength);
-//              float3 lightSamplePosition = samplePosition + SKY_SUN_DIRECTION * (lightDistance + 0.5 * lightStepLength);
-                float lightHeightFraction = (length(lightSamplePosition + planetCentreToObserver) - SKY_PLANET_RADIUS - SKY_CLOUD_LAYER_BOTTOM) / (SKY_CLOUD_LAYER_TOP - SKY_CLOUD_LAYER_BOTTOM);
-//              float lightHeightFraction = (length(lightSamplePosition + planetCentreToObserver) - SKY_PLANET_RADIUS - SKY_CLOUD_LAYER_BOTTOM) / (SKY_CLOUD_LAYER_TOP - SKY_CLOUD_LAYER_BOTTOM);
-                if (lightHeightFraction >= 1.0) {
-//              if (lightHeightFraction >= 1.0) {
+                float clippedStep = min(lightStepLength, maxLightDistance - lightDistance);
+//              float clippedStep = min(lightStepLength, maxLightDistance - lightDistance);
+                if (clippedStep <= 0.0) {
+//              if (clippedStep <= 0.0) {
                     break;
 //                  break;
                 }
 //              }
-                sunOpticalDepth += skyCloudDensity(lightSamplePosition, lightHeightFraction, false) * lightStepLength;
-//              sunOpticalDepth += skyCloudDensity(lightSamplePosition, lightHeightFraction, false) * lightStepLength;
-                lightDistance += lightStepLength;
-//              lightDistance += lightStepLength;
+                float lightMidDistance = lightDistance + 0.5 * clippedStep;
+//              float lightMidDistance = lightDistance + 0.5 * clippedStep;
+                float3 lightSamplePosition = samplePosition + SKY_SUN_DIRECTION * lightMidDistance;
+//              float3 lightSamplePosition = samplePosition + SKY_SUN_DIRECTION * lightMidDistance;
+                float lightHeightFraction = heightFraction + lightMidDistance * sunHeightRate;
+//              float lightHeightFraction = heightFraction + lightMidDistance * sunHeightRate;
+                sunOpticalDepth += skyCloudDensity(lightSamplePosition, lightHeightFraction, false) * clippedStep;
+//              sunOpticalDepth += skyCloudDensity(lightSamplePosition, lightHeightFraction, false) * clippedStep;
+                lightDistance += clippedStep;
+//              lightDistance += clippedStep;
                 lightStepLength *= 2.0;
 //              lightStepLength *= 2.0;
             }
@@ -296,14 +318,14 @@
 //          float expHalf = expQuarter * expQuarter;
             float expFull = expHalf * expHalf;
 //          float expFull = expHalf * expHalf;
-            float sunScattering = octavePhase[0] * expFull
-//          float sunScattering = octavePhase[0] * expFull
-                + 0.5 * octavePhase[1] * expHalf
-//              + 0.5 * octavePhase[1] * expHalf
-                + 0.25 * octavePhase[2] * expQuarter
-//              + 0.25 * octavePhase[2] * expQuarter
-                + 0.125 * octavePhase[3] * expEighth;
-//              + 0.125 * octavePhase[3] * expEighth;
+            float sunScattering = weightedOctavePhase0 * expFull
+//          float sunScattering = weightedOctavePhase0 * expFull
+                + weightedOctavePhase1 * expHalf
+//              + weightedOctavePhase1 * expHalf
+                + weightedOctavePhase2 * expQuarter
+//              + weightedOctavePhase2 * expQuarter
+                + weightedOctavePhase3 * expEighth;
+//              + weightedOctavePhase3 * expEighth;
             // Powder term: darkens the sun-facing rims of thin cloud using step-invariant sun optical depth so
 //          // Powder term: darkens the sun-facing rims of thin cloud using step-invariant sun optical depth so
             // live 48-step raymarching and the 128-step equirectangular bake converge to the same radiance.
@@ -319,8 +341,14 @@
 //          // Energy-conserving integration of a constant source over the step (Hillaire 2016).
             float stepTransmittance = exp(-extinction * stepLength);
 //          float stepTransmittance = exp(-extinction * stepLength);
-            inScattered += transmittance * sourceRadiance * (1.0 - stepTransmittance);
-//          inScattered += transmittance * sourceRadiance * (1.0 - stepTransmittance);
+            float stepOpacity = transmittance * (1.0 - stepTransmittance);
+//          float stepOpacity = transmittance * (1.0 - stepTransmittance);
+            weightedDistanceSum += stepOpacity * sampleDistance;
+//          weightedDistanceSum += stepOpacity * sampleDistance;
+            accumulatedOpacity += stepOpacity;
+//          accumulatedOpacity += stepOpacity;
+            inScattered += stepOpacity * sourceRadiance;
+//          inScattered += stepOpacity * sourceRadiance;
             transmittance *= stepTransmittance;
 //          transmittance *= stepTransmittance;
             if (transmittance < SKY_CLOUD_TRANSMITTANCE_CUTOFF) {
@@ -333,24 +361,28 @@
 //          }
         }
 //      }
-        if (firstHitDistance < 0.0) {
-//      if (firstHitDistance < 0.0) {
+        if (!(accumulatedOpacity > 0.0)) {
+//      if (!(accumulatedOpacity > 0.0)) {
             return float4(0.0, 0.0, 0.0, 1.0);
 //          return float4(0.0, 0.0, 0.0, 1.0);
         }
 //      }
-        // Aerial perspective: distant clouds dissolve into the sky behind them rather than going black,
-//      // Aerial perspective: distant clouds dissolve into the sky behind them rather than going black,
-        // so the faded fraction is handed back to the sky as transmittance.
-//      // so the faded fraction is handed back to the sky as transmittance.
-        float visibility = exp(-firstHitDistance / SKY_CLOUD_FADE_DISTANCE);
-//      float visibility = exp(-firstHitDistance / SKY_CLOUD_FADE_DISTANCE);
-        // Fade in just above the horizon so the layer does not end in a hard line.
-//      // Fade in just above the horizon so the layer does not end in a hard line.
-        visibility *= clamp(rayDirection.y * 12.0, 0.0, 1.0);
-//      visibility *= clamp(rayDirection.y * 12.0, 0.0, 1.0);
-        return float4(inScattered * visibility, lerp(1.0, transmittance, visibility));
-//      return float4(inScattered * visibility, lerp(1.0, transmittance, visibility));
+        // Aerial perspective: distant clouds dissolve into atmospheric sky haze rather than turning transparent to
+//      // Aerial perspective: distant clouds dissolve into atmospheric sky haze rather than turning transparent to
+        // the sun behind them. Using transmittance-weighted mean hit distance keeps wispy edges and bake/live parity smooth.
+//      // the sun behind them. Using transmittance-weighted mean hit distance keeps wispy edges and bake/live parity smooth.
+        float meanHitDistance = weightedDistanceSum / max(accumulatedOpacity, 1.0e-6);
+//      float meanHitDistance = weightedDistanceSum / max(accumulatedOpacity, 1.0e-6);
+        float aerialFade = exp(-meanHitDistance / SKY_CLOUD_FADE_DISTANCE);
+//      float aerialFade = exp(-meanHitDistance / SKY_CLOUD_FADE_DISTANCE);
+        float3 aerialHaze = getProceduralSkyBase(rayDirection) * (1.0 - transmittance);
+//      float3 aerialHaze = getProceduralSkyBase(rayDirection) * (1.0 - transmittance);
+        float3 finalInScattered = lerp(aerialHaze, inScattered, aerialFade) * horizonFade;
+//      float3 finalInScattered = lerp(aerialHaze, inScattered, aerialFade) * horizonFade;
+        float finalTransmittance = lerp(1.0, transmittance, horizonFade);
+//      float finalTransmittance = lerp(1.0, transmittance, horizonFade);
+        return float4(finalInScattered, finalTransmittance);
+//      return float4(finalInScattered, finalTransmittance);
     }
 //  }
 

@@ -97,7 +97,11 @@
         color.rgb = pow(max(color.rgb, float3(0.0)), float3(1.0 / DISPLAY_GAMMA));
 //      color.rgb = pow(max(color.rgb, float3(0.0)), float3(1.0 / DISPLAY_GAMMA));
 
-        textureOutput.Store(coord, float4(color.rgb, 1.0));
-//      textureOutput.Store(coord, float4(color.rgb, 1.0));
+        // Pack perceptual LDR luma in alpha for the downstream FXAA pass (avoids recomputing dot3 on every tap).
+//      // Pack perceptual LDR luma in alpha for the downstream FXAA pass (avoids recomputing dot3 on every tap).
+        float perceptualLuminance = dot(color.rgb, float3(0.299, 0.587, 0.114));
+//      float perceptualLuminance = dot(color.rgb, float3(0.299, 0.587, 0.114));
+        textureOutput.Store(coord, float4(color.rgb, perceptualLuminance));
+//      textureOutput.Store(coord, float4(color.rgb, perceptualLuminance));
     }
 //  }

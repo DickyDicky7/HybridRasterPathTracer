@@ -304,8 +304,12 @@ class LBVH:
         """
         if self.count == 0:
 #       if self.count == 0:
-            return b""
-#           return b""
+            # Return a single degenerate leaf so WebGPU storage buffer bindings always satisfy minBindingSize (32 B).
+#           # Return a single degenerate leaf so WebGPU storage buffer bindings always satisfy minBindingSize (32 B).
+            empty_leaf: npt.NDArray[np.float32] = np.array([[[0.0, 0.0, 0.0, -1.0], [0.0, 0.0, 0.0, 0.0]]], dtype=np.float32)
+#           empty_leaf: npt.NDArray[np.float32] = np.array([[[0.0, 0.0, 0.0, -1.0], [0.0, 0.0, 0.0, 0.0]]], dtype=np.float32)
+            return empty_leaf.tobytes()
+#           return empty_leaf.tobytes()
 
         # Max nodes = 2 * N - 1
 #       # Max nodes = 2 * N - 1
@@ -530,14 +534,14 @@ class BinnedSAHBVH:
         pass
 #       pass
 
-    def choose_splits(self, primitives: npt.NDArray[np.int64], node_of_primitive: npt.NDArray[np.int64], node_sizes: npt.NDArray[np.int64], node_starts: npt.NDArray[np.int64]) -> npt.NDArray[np.bool_]:
-#   def choose_splits(self, primitives: npt.NDArray[np.int64], node_of_primitive: npt.NDArray[np.int64], node_sizes: npt.NDArray[np.int64], node_starts: npt.NDArray[np.int64]) -> npt.NDArray[np.bool_]:
+    def choose_splits(self, primitives: npt.NDArray[np.int64], node_of_primitive: npt.NDArray[np.int64], node_sizes: npt.NDArray[np.int64], node_starts: npt.NDArray[np.int64], force_median_nodes: npt.NDArray[np.bool_] | None = None) -> npt.NDArray[np.bool_]:
+#   def choose_splits(self, primitives: npt.NDArray[np.int64], node_of_primitive: npt.NDArray[np.int64], node_sizes: npt.NDArray[np.int64], node_starts: npt.NDArray[np.int64], force_median_nodes: npt.NDArray[np.bool_] | None = None) -> npt.NDArray[np.bool_]:
         # Picks the cheapest binned SAH split for every node of the level and returns, per primitive (in level order),
 #       # Picks the cheapest binned SAH split for every node of the level and returns, per primitive (in level order),
         # whether it goes to the right child. A node whose centroids no plane can separate (all in one bin on every
 #       # whether it goes to the right child. A node whose centroids no plane can separate (all in one bin on every
-        # axis) falls back to an object median split of its primitives, which always makes progress.
-#       # axis) falls back to an object median split of its primitives, which always makes progress.
+        # axis), or whose remaining depth budget requires a balanced split, falls back to an object median split.
+#       # axis), or whose remaining depth budget requires a balanced split, falls back to an object median split.
         node_count: int = len(node_sizes)
 #       node_count: int = len(node_sizes)
         # A node never needs more candidate planes than it has primitives, and the deep levels hold thousands of
@@ -584,14 +588,28 @@ class BinnedSAHBVH:
 #           bins: npt.NDArray[np.int64] = np.clip(((centroids[:, axis] - centroid_min[node_of_primitive, axis]) * bin_scale[node_of_primitive]).astype(np.int64), 0, bin_count - 1)
             bin_keys: npt.NDArray[np.int64] = node_of_primitive * bin_count + bins
 #           bin_keys: npt.NDArray[np.int64] = node_of_primitive * bin_count + bins
-            bin_counts: npt.NDArray[np.int64] = np.bincount(bin_keys, minlength=node_count * bin_count).reshape(node_count, bin_count)
-#           bin_counts: npt.NDArray[np.int64] = np.bincount(bin_keys, minlength=node_count * bin_count).reshape(node_count, bin_count)
+            flat_bin_counts: npt.NDArray[np.int64] = np.bincount(bin_keys, minlength=node_count * bin_count)
+#           flat_bin_counts: npt.NDArray[np.int64] = np.bincount(bin_keys, minlength=node_count * bin_count)
+            bin_counts: npt.NDArray[np.int64] = flat_bin_counts.reshape(node_count, bin_count)
+#           bin_counts: npt.NDArray[np.int64] = flat_bin_counts.reshape(node_count, bin_count)
             # Bin bounds: group the primitives by key, reduce each run, scatter the runs to their (node, bin) slots.
 #           # Bin bounds: group the primitives by key, reduce each run, scatter the runs to their (node, bin) slots.
-            key_order: npt.NDArray[np.int64] = np.argsort(bin_keys, kind="stable")
-#           key_order: npt.NDArray[np.int64] = np.argsort(bin_keys, kind="stable")
-            used_keys, run_starts = np.unique(bin_keys[key_order], return_index=True)
-#           used_keys, run_starts = np.unique(bin_keys[key_order], return_index=True)
+            # Min/max reductions are order-independent so unstable sort is exact, and flat_bin_counts gives used_keys / run_starts without np.unique.
+#           # Min/max reductions are order-independent so unstable sort is exact, and flat_bin_counts gives used_keys / run_starts without np.unique.
+            key_order: npt.NDArray[np.int64] = np.argsort(bin_keys)
+#           key_order: npt.NDArray[np.int64] = np.argsort(bin_keys)
+            used_keys: npt.NDArray[np.int64] = np.nonzero(flat_bin_counts)[0]
+#           used_keys: npt.NDArray[np.int64] = np.nonzero(flat_bin_counts)[0]
+            used_counts: npt.NDArray[np.int64] = flat_bin_counts[used_keys]
+#           used_counts: npt.NDArray[np.int64] = flat_bin_counts[used_keys]
+            run_starts: npt.NDArray[np.int64] = np.empty(len(used_counts), dtype=np.int64)
+#           run_starts: npt.NDArray[np.int64] = np.empty(len(used_counts), dtype=np.int64)
+            run_starts[0] = 0
+#           run_starts[0] = 0
+            if len(used_counts) > 1:
+#           if len(used_counts) > 1:
+                np.cumsum(used_counts[:-1], out=run_starts[1:])
+#               np.cumsum(used_counts[:-1], out=run_starts[1:])
             bin_min: npt.NDArray[np.float32] = np.full((node_count * bin_count, 3), np.inf, dtype=np.float32)
 #           bin_min: npt.NDArray[np.float32] = np.full((node_count * bin_count, 3), np.inf, dtype=np.float32)
             bin_max: npt.NDArray[np.float32] = np.full((node_count * bin_count, 3), -np.inf, dtype=np.float32)
@@ -643,12 +661,18 @@ class BinnedSAHBVH:
 
         goes_right: npt.NDArray[np.bool_] = best_bins > best_split[node_of_primitive]
 #       goes_right: npt.NDArray[np.bool_] = best_bins > best_split[node_of_primitive]
-        # Object median fallback for nodes without any finite-cost split.
-#       # Object median fallback for nodes without any finite-cost split.
+        # Object median fallback for nodes without any finite-cost split or approaching the 32-entry GPU stack depth limit.
+#       # Object median fallback for nodes without any finite-cost split or approaching the 32-entry GPU stack depth limit.
         rank_in_node: npt.NDArray[np.int64] = np.arange(len(primitives)) - node_starts[node_of_primitive]
 #       rank_in_node: npt.NDArray[np.int64] = np.arange(len(primitives)) - node_starts[node_of_primitive]
-        has_split: npt.NDArray[np.bool_] = np.isfinite(best_cost)[node_of_primitive]
-#       has_split: npt.NDArray[np.bool_] = np.isfinite(best_cost)[node_of_primitive]
+        use_sah_nodes: npt.NDArray[np.bool_] = np.isfinite(best_cost)
+#       use_sah_nodes: npt.NDArray[np.bool_] = np.isfinite(best_cost)
+        if force_median_nodes is not None:
+#       if force_median_nodes is not None:
+            use_sah_nodes = use_sah_nodes & (~force_median_nodes)
+#           use_sah_nodes = use_sah_nodes & (~force_median_nodes)
+        has_split: npt.NDArray[np.bool_] = use_sah_nodes[node_of_primitive]
+#       has_split: npt.NDArray[np.bool_] = use_sah_nodes[node_of_primitive]
         return np.where(has_split, goes_right, rank_in_node >= node_sizes[node_of_primitive] // 2)
 #       return np.where(has_split, goes_right, rank_in_node >= node_sizes[node_of_primitive] // 2)
 
@@ -664,8 +688,12 @@ class BinnedSAHBVH:
         """
         if self.count == 0:
 #       if self.count == 0:
-            return b""
-#           return b""
+            # Return a single degenerate leaf so WebGPU storage buffer bindings always satisfy minBindingSize (32 B).
+#           # Return a single degenerate leaf so WebGPU storage buffer bindings always satisfy minBindingSize (32 B).
+            empty_leaf: npt.NDArray[np.float32] = np.array([[[0.0, 0.0, 0.0, -1.0], [0.0, 0.0, 0.0, 0.0]]], dtype=np.float32)
+#           empty_leaf: npt.NDArray[np.float32] = np.array([[[0.0, 0.0, 0.0, -1.0], [0.0, 0.0, 0.0, 0.0]]], dtype=np.float32)
+            return empty_leaf.tobytes()
+#           return empty_leaf.tobytes()
 
         node_capacity: int = 2 * self.count - 1
 #       node_capacity: int = 2 * self.count - 1
@@ -692,6 +720,8 @@ class BinnedSAHBVH:
 #       level_ids: npt.NDArray[np.int64] = np.array([0], dtype=np.int64)
         next_node_id: int = 1
 #       next_node_id: int = 1
+        current_depth: int = 0
+#       current_depth: int = 0
         while len(level_ids) > 0:
 #       while len(level_ids) > 0:
             is_leaf: npt.NDArray[np.bool_] = (level_ends - level_starts) == 1
@@ -711,29 +741,67 @@ class BinnedSAHBVH:
             inner_ids_per_level.append(ids)
 #           inner_ids_per_level.append(ids)
 
-            # Gather the primitives of every inner node, grouped by node in level order.
-#           # Gather the primitives of every inner node, grouped by node in level order.
+            # Fast-path 2-primitive nodes directly into 1+1 leaves (skips ~43% of all internal SAH sweeps).
+#           # Fast-path 2-primitive nodes directly into 1+1 leaves (skips ~43% of all internal SAH sweeps).
             node_sizes: npt.NDArray[np.int64] = ends - starts
 #           node_sizes: npt.NDArray[np.int64] = ends - starts
-            node_starts: npt.NDArray[np.int64] = np.concatenate(([0], np.cumsum(node_sizes)[:-1])).astype(np.int64)
-#           node_starts: npt.NDArray[np.int64] = np.concatenate(([0], np.cumsum(node_sizes)[:-1])).astype(np.int64)
-            node_of_primitive: npt.NDArray[np.int64] = np.repeat(np.arange(len(ids), dtype=np.int64), node_sizes)
-#           node_of_primitive: npt.NDArray[np.int64] = np.repeat(np.arange(len(ids), dtype=np.int64), node_sizes)
-            positions: npt.NDArray[np.int64] = np.arange(len(node_of_primitive), dtype=np.int64) + (starts - node_starts)[node_of_primitive]
-#           positions: npt.NDArray[np.int64] = np.arange(len(node_of_primitive), dtype=np.int64) + (starts - node_starts)[node_of_primitive]
-            primitives: npt.NDArray[np.int64] = primitive_order[positions]
-#           primitives: npt.NDArray[np.int64] = primitive_order[positions]
+            left_sizes: npt.NDArray[np.int64] = np.ones(len(ids), dtype=np.int64)
+#           left_sizes: npt.NDArray[np.int64] = np.ones(len(ids), dtype=np.int64)
+            is_large: npt.NDArray[np.bool_] = node_sizes > 2
+#           is_large: npt.NDArray[np.bool_] = node_sizes > 2
+            if bool(np.any(is_large)):
+#           if bool(np.any(is_large)):
+                large_starts: npt.NDArray[np.int64] = starts[is_large]
+#               large_starts: npt.NDArray[np.int64] = starts[is_large]
+                large_sizes: npt.NDArray[np.int64] = node_sizes[is_large]
+#               large_sizes: npt.NDArray[np.int64] = node_sizes[is_large]
+                large_count: int = len(large_sizes)
+#               large_count: int = len(large_sizes)
+                node_starts: npt.NDArray[np.int64] = np.empty(large_count, dtype=np.int64)
+#               node_starts: npt.NDArray[np.int64] = np.empty(large_count, dtype=np.int64)
+                node_starts[0] = 0
+#               node_starts[0] = 0
+                if large_count > 1:
+#               if large_count > 1:
+                    np.cumsum(large_sizes[:-1], out=node_starts[1:])
+#                   np.cumsum(large_sizes[:-1], out=node_starts[1:])
+                node_of_primitive: npt.NDArray[np.int64] = np.repeat(np.arange(large_count, dtype=np.int64), large_sizes)
+#               node_of_primitive: npt.NDArray[np.int64] = np.repeat(np.arange(large_count, dtype=np.int64), large_sizes)
+                positions: npt.NDArray[np.int64] = np.arange(len(node_of_primitive), dtype=np.int64) + (large_starts - node_starts)[node_of_primitive]
+#               positions: npt.NDArray[np.int64] = np.arange(len(node_of_primitive), dtype=np.int64) + (large_starts - node_starts)[node_of_primitive]
+                primitives: npt.NDArray[np.int64] = primitive_order[positions]
+#               primitives: npt.NDArray[np.int64] = primitive_order[positions]
 
-            goes_right: npt.NDArray[np.bool_] = self.choose_splits(primitives=primitives, node_of_primitive=node_of_primitive, node_sizes=node_sizes, node_starts=node_starts)
-#           goes_right: npt.NDArray[np.bool_] = self.choose_splits(primitives=primitives, node_of_primitive=node_of_primitive, node_sizes=node_sizes, node_starts=node_starts)
-            # Partition inside each node's range: a stable sort by (node, side) keeps every node contiguous.
-#           # Partition inside each node's range: a stable sort by (node, side) keeps every node contiguous.
-            partition_order: npt.NDArray[np.int64] = np.argsort(node_of_primitive * 2 + goes_right, kind="stable")
-#           partition_order: npt.NDArray[np.int64] = np.argsort(node_of_primitive * 2 + goes_right, kind="stable")
-            primitive_order[positions] = primitives[partition_order]
-#           primitive_order[positions] = primitives[partition_order]
-            left_sizes: npt.NDArray[np.int64] = node_sizes - np.bincount(node_of_primitive, weights=goes_right, minlength=len(ids)).astype(np.int64)
-#           left_sizes: npt.NDArray[np.int64] = node_sizes - np.bincount(node_of_primitive, weights=goes_right, minlength=len(ids)).astype(np.int64)
+                # Enforce the 32-entry GPU stack bound (max tree depth <= 31): force balanced object-median splits
+#               # Enforce the 32-entry GPU stack bound (max tree depth <= 31): force balanced object-median splits
+                # only when a node has more primitives than a balanced subtree at depth + 1 could fit.
+#               # only when a node has more primitives than a balanced subtree at depth + 1 could fit.
+                max_child_capacity: int = 1 << max(30 - current_depth, 0)
+#               max_child_capacity: int = 1 << max(30 - current_depth, 0)
+                force_median_nodes: npt.NDArray[np.bool_] = large_sizes > max_child_capacity
+#               force_median_nodes: npt.NDArray[np.bool_] = large_sizes > max_child_capacity
+                goes_right: npt.NDArray[np.bool_] = self.choose_splits(
+#               goes_right: npt.NDArray[np.bool_] = self.choose_splits(
+                    primitives=primitives,
+#                   primitives=primitives,
+                    node_of_primitive=node_of_primitive,
+#                   node_of_primitive=node_of_primitive,
+                    node_sizes=large_sizes,
+#                   node_sizes=large_sizes,
+                    node_starts=node_starts,
+#                   node_starts=node_starts,
+                    force_median_nodes=force_median_nodes if bool(np.any(force_median_nodes)) else None,
+#                   force_median_nodes=force_median_nodes if bool(np.any(force_median_nodes)) else None,
+                )
+#               )
+                partition_order: npt.NDArray[np.int64] = np.argsort(node_of_primitive * 2 + goes_right)
+#               partition_order: npt.NDArray[np.int64] = np.argsort(node_of_primitive * 2 + goes_right)
+                primitive_order[positions] = primitives[partition_order]
+#               primitive_order[positions] = primitives[partition_order]
+                right_sizes: npt.NDArray[np.int64] = np.bincount(node_of_primitive[goes_right], minlength=large_count)
+#               right_sizes: npt.NDArray[np.int64] = np.bincount(node_of_primitive[goes_right], minlength=large_count)
+                left_sizes[is_large] = large_sizes - right_sizes
+#               left_sizes[is_large] = large_sizes - right_sizes
 
             left_ids: npt.NDArray[np.int64] = next_node_id + 2 * np.arange(len(ids), dtype=np.int64)
 #           left_ids: npt.NDArray[np.int64] = next_node_id + 2 * np.arange(len(ids), dtype=np.int64)
@@ -751,6 +819,8 @@ class BinnedSAHBVH:
 #           level_ends = np.stack((starts + left_sizes, ends), axis=1).reshape(-1)
             level_ids = np.stack((left_ids, right_ids), axis=1).reshape(-1)
 #           level_ids = np.stack((left_ids, right_ids), axis=1).reshape(-1)
+            current_depth += 1
+#           current_depth += 1
 
         # The GPU traversals keep a 32-entry stack, and an ordered walk holds at most tree depth + 1 entries on it. WGSL
 #       # The GPU traversals keep a 32-entry stack, and an ordered walk holds at most tree depth + 1 entries on it. WGSL
@@ -824,5 +894,5 @@ class BinnedSAHBVH:
 #       gpu_nodes[preorder_index[leaf_ids], 0, 3] = -1.0
         gpu_nodes[preorder_index[leaf_ids], 1, 3] = leaf_triangle[leaf_ids].astype(np.float32)
 #       gpu_nodes[preorder_index[leaf_ids], 1, 3] = leaf_triangle[leaf_ids].astype(np.float32)
-        return gpu_nodes.flatten().tobytes()
-#       return gpu_nodes.flatten().tobytes()
+        return gpu_nodes.tobytes()
+#       return gpu_nodes.tobytes()

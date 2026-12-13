@@ -14,10 +14,10 @@
     // space FXAA expects - so luminance is read directly from the encoded signal.
 //  // space FXAA expects - so luminance is read directly from the encoded signal.
 
-    // Strength of the sub-pixel aliasing removal (1.0 = full strength, i.e. the softest result).
-//  // Strength of the sub-pixel aliasing removal (1.0 = full strength, i.e. the softest result).
-    static const float SUBPIXEL_ALIASING_REMOVAL_STRENGTH    = 1.0;
-//  static const float SUBPIXEL_ALIASING_REMOVAL_STRENGTH    = 1.0;
+    // Strength of the sub-pixel aliasing removal (0.75 = standard FXAA 3.11 default, preserves fine detail).
+//  // Strength of the sub-pixel aliasing removal (0.75 = standard FXAA 3.11 default, preserves fine detail).
+    static const float SUBPIXEL_ALIASING_REMOVAL_STRENGTH    = 0.75;
+//  static const float SUBPIXEL_ALIASING_REMOVAL_STRENGTH    = 0.75;
     // Relative edge-contrast sensitivity, pushed about as low as is sane before flat detail starts to soften.
 //  // Relative edge-contrast sensitivity, pushed about as low as is sane before flat detail starts to soften.
     static const float RELATIVE_EDGE_CONTRAST_THRESHOLD      = 0.0234;
@@ -31,26 +31,29 @@
     static const int EDGE_END_SEARCH_STEP_COUNT              = 20;
 //  static const int EDGE_END_SEARCH_STEP_COUNT              = 20;
 
-    static const float3 PERCEPTUAL_LUMINANCE_COEFFICIENTS = float3(0.299, 0.587, 0.114);
-//  static const float3 PERCEPTUAL_LUMINANCE_COEFFICIENTS = float3(0.299, 0.587, 0.114);
-    static const float EDGE_END_SEARCH_STEP_SIZES[20] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 4.0, 4.0, 4.0, 4.0, 8.0, 8.0, 8.0, 8.0 };
-//  static const float EDGE_END_SEARCH_STEP_SIZES[20] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 4.0, 4.0, 4.0, 4.0, 8.0, 8.0, 8.0, 8.0 };
-
-    // Perceptual luminance from the gamma-encoded RGB; colored emissive edges still register as contrast.
-//  // Perceptual luminance from the gamma-encoded RGB; colored emissive edges still register as contrast.
-    float computePerceptualLuminance(float3 color) {
-//  float computePerceptualLuminance(float3 color) {
-        return dot(color, PERCEPTUAL_LUMINANCE_COEFFICIENTS);
-//      return dot(color, PERCEPTUAL_LUMINANCE_COEFFICIENTS);
+    // Step-size schedule without dynamic array indexing (prevents register spills on SPIR-V / WGSL backends).
+//  // Step-size schedule without dynamic array indexing (prevents register spills on SPIR-V / WGSL backends).
+    float getEdgeEndSearchStepSize(int stepIndex) {
+//  float getEdgeEndSearchStepSize(int stepIndex) {
+        if (stepIndex < 5) return 1.0;
+//      if (stepIndex < 5) return 1.0;
+        if (stepIndex == 5) return 1.5;
+//      if (stepIndex == 5) return 1.5;
+        if (stepIndex < 12) return 2.0;
+//      if (stepIndex < 12) return 2.0;
+        if (stepIndex < 16) return 4.0;
+//      if (stepIndex < 16) return 4.0;
+        return 8.0;
+//      return 8.0;
     }
 //  }
 
-    // Sample the input and convert it to luminance; used for both the gathers and the edge walk.
-//  // Sample the input and convert it to luminance; used for both the gathers and the edge walk.
+    // Sample precomputed perceptual luminance packed into alpha by post_tonemap_cs.slang.
+//  // Sample precomputed perceptual luminance packed into alpha by post_tonemap_cs.slang.
     float samplePerceptualLuminanceAt(float2 uv) {
 //  float samplePerceptualLuminanceAt(float2 uv) {
-        return computePerceptualLuminance(textureInput.SampleLevel(uv, 0.0).rgb);
-//      return computePerceptualLuminance(textureInput.SampleLevel(uv, 0.0).rgb);
+        return textureInput.SampleLevel(uv, 0.0).a;
+//      return textureInput.SampleLevel(uv, 0.0).a;
     }
 //  }
 
@@ -83,10 +86,12 @@
 
         // --- Gather local contrast across the center pixel and its north/south/east/west neighbors ---
 //      // --- Gather local contrast across the center pixel and its north/south/east/west neighbors ---
-        float3 centerPixelColor = textureInput.SampleLevel(centerSampleUv, 0.0).rgb;
-//      float3 centerPixelColor = textureInput.SampleLevel(centerSampleUv, 0.0).rgb;
-        float luminanceCenter = computePerceptualLuminance(centerPixelColor);
-//      float luminanceCenter = computePerceptualLuminance(centerPixelColor);
+        float4 centerPixelSample = textureInput.SampleLevel(centerSampleUv, 0.0);
+//      float4 centerPixelSample = textureInput.SampleLevel(centerSampleUv, 0.0);
+        float3 centerPixelColor = centerPixelSample.rgb;
+//      float3 centerPixelColor = centerPixelSample.rgb;
+        float luminanceCenter = centerPixelSample.a;
+//      float luminanceCenter = centerPixelSample.a;
         float luminanceNorth = samplePerceptualLuminanceAt(centerSampleUv + float2( 0.0, -1.0) * texelSizeInUv);
 //      float luminanceNorth = samplePerceptualLuminanceAt(centerSampleUv + float2( 0.0, -1.0) * texelSizeInUv);
         float luminanceSouth = samplePerceptualLuminanceAt(centerSampleUv + float2( 0.0,  1.0) * texelSizeInUv);
@@ -250,10 +255,10 @@
         }
 //      }
 
-        float2 negativeSearchUv = edgeMidpointUv - alongEdgeStepUv * EDGE_END_SEARCH_STEP_SIZES[0];
-//      float2 negativeSearchUv = edgeMidpointUv - alongEdgeStepUv * EDGE_END_SEARCH_STEP_SIZES[0];
-        float2 positiveSearchUv = edgeMidpointUv + alongEdgeStepUv * EDGE_END_SEARCH_STEP_SIZES[0];
-//      float2 positiveSearchUv = edgeMidpointUv + alongEdgeStepUv * EDGE_END_SEARCH_STEP_SIZES[0];
+        float2 negativeSearchUv = edgeMidpointUv - alongEdgeStepUv;
+//      float2 negativeSearchUv = edgeMidpointUv - alongEdgeStepUv;
+        float2 positiveSearchUv = edgeMidpointUv + alongEdgeStepUv;
+//      float2 positiveSearchUv = edgeMidpointUv + alongEdgeStepUv;
         float subpixelBlendCubicSlope = (-2.0 * subpixelBlendAmountClamped) + 3.0;
 //      float subpixelBlendCubicSlope = (-2.0 * subpixelBlendAmountClamped) + 3.0;
         float negativeSearchLuminance = samplePerceptualLuminanceAt(negativeSearchUv);
@@ -288,14 +293,14 @@
 //      bool positiveSideReachedEnd = abs(positiveSearchLuminance) >= edgeEndGradientThreshold;
         if (!negativeSideReachedEnd) {
 //      if (!negativeSideReachedEnd) {
-            negativeSearchUv -= alongEdgeStepUv * EDGE_END_SEARCH_STEP_SIZES[1];
-//          negativeSearchUv -= alongEdgeStepUv * EDGE_END_SEARCH_STEP_SIZES[1];
+            negativeSearchUv -= alongEdgeStepUv;
+//          negativeSearchUv -= alongEdgeStepUv;
         }
 //      }
         if (!positiveSideReachedEnd) {
 //      if (!positiveSideReachedEnd) {
-            positiveSearchUv += alongEdgeStepUv * EDGE_END_SEARCH_STEP_SIZES[1];
-//          positiveSearchUv += alongEdgeStepUv * EDGE_END_SEARCH_STEP_SIZES[1];
+            positiveSearchUv += alongEdgeStepUv;
+//          positiveSearchUv += alongEdgeStepUv;
         }
 //      }
         bool searchStillActive = (!negativeSideReachedEnd) || (!positiveSideReachedEnd);
@@ -323,16 +328,18 @@
 //              negativeSideReachedEnd = abs(negativeSearchLuminance) >= edgeEndGradientThreshold;
                 positiveSideReachedEnd = abs(positiveSearchLuminance) >= edgeEndGradientThreshold;
 //              positiveSideReachedEnd = abs(positiveSearchLuminance) >= edgeEndGradientThreshold;
+                float searchStepSize = getEdgeEndSearchStepSize(searchStepIndex);
+//              float searchStepSize = getEdgeEndSearchStepSize(searchStepIndex);
                 if (!negativeSideReachedEnd) {
 //              if (!negativeSideReachedEnd) {
-                    negativeSearchUv -= alongEdgeStepUv * EDGE_END_SEARCH_STEP_SIZES[searchStepIndex];
-//                  negativeSearchUv -= alongEdgeStepUv * EDGE_END_SEARCH_STEP_SIZES[searchStepIndex];
+                    negativeSearchUv -= alongEdgeStepUv * searchStepSize;
+//                  negativeSearchUv -= alongEdgeStepUv * searchStepSize;
                 }
 //              }
                 if (!positiveSideReachedEnd) {
 //              if (!positiveSideReachedEnd) {
-                    positiveSearchUv += alongEdgeStepUv * EDGE_END_SEARCH_STEP_SIZES[searchStepIndex];
-//                  positiveSearchUv += alongEdgeStepUv * EDGE_END_SEARCH_STEP_SIZES[searchStepIndex];
+                    positiveSearchUv += alongEdgeStepUv * searchStepSize;
+//                  positiveSearchUv += alongEdgeStepUv * searchStepSize;
                 }
 //              }
                 searchStillActive = (!negativeSideReachedEnd) || (!positiveSideReachedEnd);

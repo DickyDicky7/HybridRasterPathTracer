@@ -18,6 +18,10 @@
 //  static const float RADIAL_DISTORTION_SCALE = 4.0;
     static const int SPECTRAL_SAMPLE_COUNT = 8;
 //  static const int SPECTRAL_SAMPLE_COUNT = 8;
+    // Analytic reciprocal of the triangular spectral weights summed over SPECTRAL_SAMPLE_COUNT = 8 taps.
+//  // Analytic reciprocal of the triangular spectral weights summed over SPECTRAL_SAMPLE_COUNT = 8 taps.
+    static const float3 INV_CHANNEL_WEIGHT_SUM = float3(7.0 / 16.0, 7.0 / 24.0, 7.0 / 16.0);
+//  static const float3 INV_CHANNEL_WEIGHT_SUM = float3(7.0 / 16.0, 7.0 / 24.0, 7.0 / 16.0);
 
     [shader("compute")]
 //  [shader("compute")]
@@ -41,31 +45,39 @@
         }
 //      }
 
-        float2 centerUv = (float2(destinationPixelCoord) + 0.5) / float2(outputImageSize);
-//      float2 centerUv = (float2(destinationPixelCoord) + 0.5) / float2(outputImageSize);
-        if (abs(uAberrationStrength) < 1.0e-6) {
-//      if (abs(uAberrationStrength) < 1.0e-6) {
+        float2 imageSizeFloat = float2(outputImageSize);
+//      float2 imageSizeFloat = float2(outputImageSize);
+        float2 centerUv = (float2(destinationPixelCoord) + 0.5) / imageSizeFloat;
+//      float2 centerUv = (float2(destinationPixelCoord) + 0.5) / imageSizeFloat;
+        float2 directionFromCenter = centerUv - 0.5;
+//      float2 directionFromCenter = centerUv - 0.5;
+        // Aspect-corrected radius keeps the cubic lens dispersion circular in pixel space across non-square viewports.
+//      // Aspect-corrected radius keeps the cubic lens dispersion circular in pixel space across non-square viewports.
+        float2 aspectNormalizedDirection = float2(directionFromCenter.x, directionFromCenter.y * (imageSizeFloat.y / imageSizeFloat.x));
+//      float2 aspectNormalizedDirection = float2(directionFromCenter.x, directionFromCenter.y * (imageSizeFloat.y / imageSizeFloat.x));
+
+        // Radial Lens Distortion: Applies a non-linear cubic radial distortion to skew the sampling coordinates. Multiplying the direction vector by its own squared magnitude makes the aberration scale cubically towards the outer fringes of the frame, leaving the centre almost untouched.
+//      // Radial Lens Distortion: Applies a non-linear cubic radial distortion to skew the sampling coordinates. Multiplying the direction vector by its own squared magnitude makes the aberration scale cubically towards the outer fringes of the frame, leaving the centre almost untouched.
+        float2 radialAberrationOffset = directionFromCenter * dot(aspectNormalizedDirection, aspectNormalizedDirection) * uAberrationStrength * RADIAL_DISTORTION_SCALE;
+//      float2 radialAberrationOffset = directionFromCenter * dot(aspectNormalizedDirection, aspectNormalizedDirection) * uAberrationStrength * RADIAL_DISTORTION_SCALE;
+        float2 pixelAberrationOffset = radialAberrationOffset * imageSizeFloat;
+//      float2 pixelAberrationOffset = radialAberrationOffset * imageSizeFloat;
+        if (dot(pixelAberrationOffset, pixelAberrationOffset) < 0.0025) {
+//      if (dot(pixelAberrationOffset, pixelAberrationOffset) < 0.0025) {
             textureOutput.Store(destinationPixelCoord, float4(textureInput.SampleLevel(centerUv, 0.0).rgb, 1.0));
 //          textureOutput.Store(destinationPixelCoord, float4(textureInput.SampleLevel(centerUv, 0.0).rgb, 1.0));
             return;
 //          return;
         }
 //      }
-        float2 directionFromCenter = centerUv - 0.5;
-//      float2 directionFromCenter = centerUv - 0.5;
-
-        // Radial Lens Distortion: Applies a non-linear cubic radial distortion to skew the sampling coordinates. Multiplying the direction vector by its own squared magnitude makes the aberration scale cubically towards the outer fringes of the frame, leaving the centre almost untouched.
-//      // Radial Lens Distortion: Applies a non-linear cubic radial distortion to skew the sampling coordinates. Multiplying the direction vector by its own squared magnitude makes the aberration scale cubically towards the outer fringes of the frame, leaving the centre almost untouched.
-        float2 radialAberrationOffset = directionFromCenter * dot(directionFromCenter, directionFromCenter) * uAberrationStrength * RADIAL_DISTORTION_SCALE;
-//      float2 radialAberrationOffset = directionFromCenter * dot(directionFromCenter, directionFromCenter) * uAberrationStrength * RADIAL_DISTORTION_SCALE;
 
         // Spectral Multi-Tap Integration: Replaces the basic per-channel sample shift with a continuous fractional integration loop across the spectrum. Hardware linear + clamp-to-edge sampling matches the previous manual 4-tap gather at 1/4 the texture fetches.
 //      // Spectral Multi-Tap Integration: Replaces the basic per-channel sample shift with a continuous fractional integration loop across the spectrum. Hardware linear + clamp-to-edge sampling matches the previous manual 4-tap gather at 1/4 the texture fetches.
         float3 weightedColorSum = float3(0.0);
 //      float3 weightedColorSum = float3(0.0);
-        float3 channelWeightSum = float3(0.0);
-//      float3 channelWeightSum = float3(0.0);
 
+        [ForceUnroll]
+//      [ForceUnroll]
         for (int tapIndex = 0; tapIndex < SPECTRAL_SAMPLE_COUNT; tapIndex++) {
 //      for (int tapIndex = 0; tapIndex < SPECTRAL_SAMPLE_COUNT; tapIndex++) {
             float normalizedTapPosition = float(tapIndex) / float(SPECTRAL_SAMPLE_COUNT - 1);
@@ -85,12 +97,10 @@
 
             weightedColorSum += sampledColor * channelWeights;
 //          weightedColorSum += sampledColor * channelWeights;
-            channelWeightSum += channelWeights;
-//          channelWeightSum += channelWeights;
         }
 //      }
 
-        textureOutput.Store(destinationPixelCoord, float4(weightedColorSum / channelWeightSum, 1.0));
-//      textureOutput.Store(destinationPixelCoord, float4(weightedColorSum / channelWeightSum, 1.0));
+        textureOutput.Store(destinationPixelCoord, float4(weightedColorSum * INV_CHANNEL_WEIGHT_SUM, 1.0));
+//      textureOutput.Store(destinationPixelCoord, float4(weightedColorSum * INV_CHANNEL_WEIGHT_SUM, 1.0));
     }
 //  }

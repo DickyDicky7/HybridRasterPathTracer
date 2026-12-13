@@ -127,8 +127,14 @@ class ShowcaseScene(BaseScene):
 #       idx_albedo_pistol: float = renderer.load_texture(pistol_base_path / "pistol_albedo.png", is_srgb=True)
         idx_normal_pistol: float = renderer.load_texture(pistol_base_path / "pistol_normal.png")
 #       idx_normal_pistol: float = renderer.load_texture(pistol_base_path / "pistol_normal.png")
-        _, idx_met_sm_pistol, _ = renderer.load_packed_orm(metallic_path=pistol_base_path / "pistol_metallic_smoothness.png")
-#       _, idx_met_sm_pistol, _ = renderer.load_packed_orm(metallic_path=pistol_base_path / "pistol_metallic_smoothness.png")
+        idx_rough_pistol, idx_met_sm_pistol, _ = renderer.load_packed_orm(
+#       idx_rough_pistol, idx_met_sm_pistol, _ = renderer.load_packed_orm(
+            metallic_path=pistol_base_path / "pistol_metallic_smoothness.png",
+#           metallic_path=pistol_base_path / "pistol_metallic_smoothness.png",
+            smoothness_alpha_path=pistol_base_path / "pistol_metallic_smoothness.png",
+#           smoothness_alpha_path=pistol_base_path / "pistol_metallic_smoothness.png",
+        )
+#       )
 
         # Material 0: lambert4
 #       # Material 0: lambert4
@@ -181,8 +187,8 @@ class ShowcaseScene(BaseScene):
 #           "ior": 1.5,
             "texture_index_albedo": idx_albedo_pistol,
 #           "texture_index_albedo": idx_albedo_pistol,
-            "texture_index_roughness": -1.0,
-#           "texture_index_roughness": -1.0,
+            "texture_index_roughness": idx_rough_pistol,
+#           "texture_index_roughness": idx_rough_pistol,
             "texture_index_metallic": idx_met_sm_pistol,
 #           "texture_index_metallic": idx_met_sm_pistol,
             "texture_index_normal": idx_normal_pistol,
@@ -438,8 +444,8 @@ class ShowcaseScene(BaseScene):
 
         mp9_path: str = str(self.resource_dir / "../assets/mp9/MP9_Sketchfab.fbx")
 #       mp9_path: str = str(self.resource_dir / "../assets/mp9/MP9_Sketchfab.fbx")
-        scene_builder.load_model(path=mp9_path, position=(0.0, 5.0, 5.0), rotation=(np.pi * 0.25, 0.0, np.pi * -0.5), scale=(0.1, 0.1, 0.1), material_indices=mp9_material_indices)
-#       scene_builder.load_model(path=mp9_path, position=(0.0, 5.0, 5.0), rotation=(np.pi * 0.25, 0.0, np.pi * -0.5), scale=(0.1, 0.1, 0.1), material_indices=mp9_material_indices)
+        scene_builder.load_model(path=mp9_path, position=(0.0, 5.0, 5.0), rotation=(np.pi * 0.25, np.pi * -0.5, 0.0), scale=(0.1, 0.1, 0.1), material_indices=mp9_material_indices)
+#       scene_builder.load_model(path=mp9_path, position=(0.0, 5.0, 5.0), rotation=(np.pi * 0.25, np.pi * -0.5, 0.0), scale=(0.1, 0.1, 0.1), material_indices=mp9_material_indices)
         pass
 #       pass
 

@@ -1,7 +1,11 @@
 import concurrent.futures
 import concurrent.futures
+import hashlib
+import hashlib
 import json
 import json
+import math
+import math
 import os
 import os
 import pathlib as pl
@@ -23,6 +27,9 @@ import wgpu
 
 # Slang compiler executable. Override with the SLANGC environment variable when the SDK lives elsewhere.
 SLANGC_PATH: pl.Path = pl.Path(os.environ.get("SLANGC", r"D:\slangexe\bin\slangc.exe"))
+# On-disk WGSL + reflection cache directory, keyed by SHA-256 of slangc stat + all .slang sources + stages.
+SHADER_CACHE_DIR: pl.Path = pl.Path(tempfile.gettempdir()) / "hybrid_pt_slang_cache"
+SHADER_CACHE_VERSION: str = "v1"
 
 # Slang storage-image format names -> WebGPU texture formats.
 STORAGE_TEXTURE_FORMATS: dict[str, str] = {
@@ -231,100 +238,41 @@ def render_stages(vertex_file_name: str, fragment_file_name: str) -> list[tuple[
 # slangc runs started ahead of time by prefetch_slang, keyed by (shader_dir, stages), until compile_slang collects them.
 prefetched_shaders: dict[tuple[str, tuple[tuple[str, str, str], ...]], concurrent.futures.Future[SlangShader]] = {}
 
-def prefetch_slang(shader_dir: pl.Path, programs: list[list[tuple[str, str, str]]]) -> None:
-    """
-    Starts slangc for every listed program at once, each on its own background thread. Every compile is a separate
-#   Starts slangc for every listed program at once, each on its own background thread. Every compile is a separate
-    slangc process, so they run in parallel and start-up pays for the slowest program instead of the sum of all of
-#   slangc process, so they run in parallel and start-up pays for the slowest program instead of the sum of all of
-    them -- and the caller keeps creating the device and window meanwhile. compile_slang picks the results up.
-#   them -- and the caller keeps creating the device and window meanwhile. compile_slang picks the results up.
-    """
-    executor: concurrent.futures.ThreadPoolExecutor = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(programs)), thread_name_prefix="slangc")
-#   executor: concurrent.futures.ThreadPoolExecutor = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(programs)), thread_name_prefix="slangc")
-    for stages in programs:
-#   for stages in programs:
-        prefetch_key: tuple[str, tuple[tuple[str, str, str], ...]] = (str(shader_dir), tuple(stages))
-#       prefetch_key: tuple[str, tuple[tuple[str, str, str], ...]] = (str(shader_dir), tuple(stages))
-        if prefetch_key not in prefetched_shaders:
-#       if prefetch_key not in prefetched_shaders:
-            prefetched_shaders[prefetch_key] = executor.submit(run_slangc, shader_dir, stages)
-#           prefetched_shaders[prefetch_key] = executor.submit(run_slangc, shader_dir, stages)
-    executor.shutdown(wait=False)
-#   executor.shutdown(wait=False)
-    pass
-#   pass
+def compute_shader_cache_key(shader_dir: pl.Path, stages: list[tuple[str, str, str]]) -> str:
+    # Content hash of slangc binary metadata, stage list, and every .slang file in shader_dir so edits to any imported module invalidate cleanly.
+#   # Content hash of slangc binary metadata, stage list, and every .slang file in shader_dir so edits to any imported module invalidate cleanly.
+    hasher = hashlib.sha256()
+#   hasher = hashlib.sha256()
+    hasher.update(SHADER_CACHE_VERSION.encode("utf-8"))
+#   hasher.update(SHADER_CACHE_VERSION.encode("utf-8"))
+    hasher.update(str(SLANGC_PATH).encode("utf-8"))
+#   hasher.update(str(SLANGC_PATH).encode("utf-8"))
+    try:
+#   try:
+        slangc_stat = SLANGC_PATH.stat()
+#       slangc_stat = SLANGC_PATH.stat()
+        hasher.update(f":{slangc_stat.st_size}:{slangc_stat.st_mtime_ns}".encode("utf-8"))
+#       hasher.update(f":{slangc_stat.st_size}:{slangc_stat.st_mtime_ns}".encode("utf-8"))
+    except OSError:
+#   except OSError:
+        pass
+#       pass
+    hasher.update(json.dumps(stages).encode("utf-8"))
+#   hasher.update(json.dumps(stages).encode("utf-8"))
+    for slang_file in sorted(shader_dir.glob("*.slang"), key=lambda path_item: path_item.name):
+#   for slang_file in sorted(shader_dir.glob("*.slang"), key=lambda path_item: path_item.name):
+        hasher.update(b"\0")
+#       hasher.update(b"\0")
+        hasher.update(slang_file.name.encode("utf-8"))
+#       hasher.update(slang_file.name.encode("utf-8"))
+        hasher.update(b"\0")
+#       hasher.update(b"\0")
+        hasher.update(slang_file.read_bytes())
+#       hasher.update(slang_file.read_bytes())
+    return hasher.hexdigest()
+#   return hasher.hexdigest()
 
-def compile_slang(shader_dir: pl.Path, stages: list[tuple[str, str, str]]) -> SlangShader:
-    """
-    Compiles one shader program to WGSL with slangc, or collects the result prefetch_slang already started for it
-#   Compiles one shader program to WGSL with slangc, or collects the result prefetch_slang already started for it
-    (re-raising its compile error, if any). Each stage is (file name, entry point, stage).
-#   (re-raising its compile error, if any). Each stage is (file name, entry point, stage).
-    """
-    prefetched_shader: concurrent.futures.Future[SlangShader] | None = prefetched_shaders.pop((str(shader_dir), tuple(stages)), None)
-#   prefetched_shader: concurrent.futures.Future[SlangShader] | None = prefetched_shaders.pop((str(shader_dir), tuple(stages)), None)
-    if prefetched_shader is not None:
-#   if prefetched_shader is not None:
-        return prefetched_shader.result()
-#       return prefetched_shader.result()
-    return run_slangc(shader_dir=shader_dir, stages=stages)
-#   return run_slangc(shader_dir=shader_dir, stages=stages)
-
-def run_slangc(shader_dir: pl.Path, stages: list[tuple[str, str, str]]) -> SlangShader:
-    """
-    Compiles one shader program to WGSL with slangc. Each stage is (file name, entry point, stage);
-#   Compiles one shader program to WGSL with slangc. Each stage is (file name, entry point, stage);
-    a vertex and fragment file are compiled together so they share one parameter layout.
-#   a vertex and fragment file are compiled together so they share one parameter layout.
-    "import module_name;" declarations resolve module_name.slang against shader_dir.
-#   "import module_name;" declarations resolve module_name.slang against shader_dir.
-    """
-    with tempfile.TemporaryDirectory() as temporary_dir:
-#   with tempfile.TemporaryDirectory() as temporary_dir:
-        wgsl_path: pl.Path = pl.Path(temporary_dir) / "program.wgsl"
-#       wgsl_path: pl.Path = pl.Path(temporary_dir) / "program.wgsl"
-        reflection_path: pl.Path = pl.Path(temporary_dir) / "program.json"
-#       reflection_path: pl.Path = pl.Path(temporary_dir) / "program.json"
-        command: list[str] = [str(SLANGC_PATH)]
-#       command: list[str] = [str(SLANGC_PATH)]
-        command += [str(shader_dir / file_name) for file_name, _, _ in stages]
-#       command += [str(shader_dir / file_name) for file_name, _, _ in stages]
-        for _, entry_point, stage in stages:
-#       for _, entry_point, stage in stages:
-            command += ["-entry", entry_point, "-stage", stage]
-#           command += ["-entry", entry_point, "-stage", stage]
-        # Warning 41018 (out parameter left unset on an early return) is disabled: the shaders keep the
-#       # Warning 41018 (out parameter left unset on an early return) is disabled: the shaders keep the
-        # GLSL convention of leaving out parameters undefined on the paths whose callers never read them.
-#       # GLSL convention of leaving out parameters undefined on the paths whose callers never read them.
-        command += ["-target", "wgsl", "-I", str(shader_dir), "-warnings-disable", "41018", "-o", str(wgsl_path), "-reflection-json", str(reflection_path)]
-#       command += ["-target", "wgsl", "-I", str(shader_dir), "-warnings-disable", "41018", "-o", str(wgsl_path), "-reflection-json", str(reflection_path)]
-        completed: subprocess.CompletedProcess[str] = subprocess.run(command, capture_output=True, text=True)
-#       completed: subprocess.CompletedProcess[str] = subprocess.run(command, capture_output=True, text=True)
-        diagnostics: str = (completed.stdout + completed.stderr).strip()
-#       diagnostics: str = (completed.stdout + completed.stderr).strip()
-        if completed.returncode != 0:
-#       if completed.returncode != 0:
-            raise RuntimeError(f"slangc failed for {[file_name for file_name, _, _ in stages]}:\n{diagnostics}")
-#           raise RuntimeError(f"slangc failed for {[file_name for file_name, _, _ in stages]}:\n{diagnostics}")
-        if diagnostics:
-#       if diagnostics:
-            print(f"[SLANG] {[file_name for file_name, _, _ in stages]}:\n{diagnostics}")
-#           print(f"[SLANG] {[file_name for file_name, _, _ in stages]}:\n{diagnostics}")
-        wgsl_code: str = wgsl_path.read_text(encoding="utf-8")
-#       wgsl_code: str = wgsl_path.read_text(encoding="utf-8")
-        # Slang opens a program that uses subgroup (wave) operations with the standard "enable subgroups;" directive,
-#       # Slang opens a program that uses subgroup (wave) operations with the standard "enable subgroups;" directive,
-        # which this wgpu's WGSL front end (naga) does not parse yet. naga gates the same builtins on the device's
-#       # which this wgpu's WGSL front end (naga) does not parse yet. naga gates the same builtins on the device's
-        # "subgroup" feature instead, so the directive is dropped and the operations themselves are left untouched.
-#       # "subgroup" feature instead, so the directive is dropped and the operations themselves are left untouched.
-        wgsl_code = wgsl_code.replace("enable subgroups;\n", "", 1)
-#       wgsl_code = wgsl_code.replace("enable subgroups;\n", "", 1)
-        reflection: dict[str, typing.Any] = json.loads(reflection_path.read_text(encoding="utf-8"))
-#       reflection: dict[str, typing.Any] = json.loads(reflection_path.read_text(encoding="utf-8"))
-
+def build_slang_shader(wgsl_code: str, reflection: dict[str, typing.Any]) -> SlangShader:
     # Loose global "uniform" declarations are gathered by Slang into one constant buffer, whose slot
 #   # Loose global "uniform" declarations are gathered by Slang into one constant buffer, whose slot
     # globalScope reports; every other parameter carries its own binding slot.
@@ -378,6 +326,153 @@ def run_slangc(shader_dir: pl.Path, stages: list[tuple[str, str, str]]) -> Slang
 #       resource_bindings=resource_bindings,
     )
 #   )
+
+def prefetch_slang(shader_dir: pl.Path, programs: list[list[tuple[str, str, str]]]) -> None:
+    """
+    Starts slangc for every listed program at once, each on its own background thread. Every compile is a separate
+#   Starts slangc for every listed program at once, each on its own background thread. Every compile is a separate
+    slangc process, so they run in parallel and start-up pays for the slowest program instead of the sum of all of
+#   slangc process, so they run in parallel and start-up pays for the slowest program instead of the sum of all of
+    them -- and the caller keeps creating the device and window meanwhile. compile_slang picks the results up.
+#   them -- and the caller keeps creating the device and window meanwhile. compile_slang picks the results up.
+    """
+    resolved_dir_key: str = str(shader_dir.resolve())
+#   resolved_dir_key: str = str(shader_dir.resolve())
+    executor: concurrent.futures.ThreadPoolExecutor = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(programs)), thread_name_prefix="slangc")
+#   executor: concurrent.futures.ThreadPoolExecutor = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(programs)), thread_name_prefix="slangc")
+    for stages in programs:
+#   for stages in programs:
+        prefetch_key: tuple[str, tuple[tuple[str, str, str], ...]] = (resolved_dir_key, tuple(stages))
+#       prefetch_key: tuple[str, tuple[tuple[str, str, str], ...]] = (resolved_dir_key, tuple(stages))
+        if prefetch_key not in prefetched_shaders:
+#       if prefetch_key not in prefetched_shaders:
+            prefetched_shaders[prefetch_key] = executor.submit(run_slangc, shader_dir, stages)
+#           prefetched_shaders[prefetch_key] = executor.submit(run_slangc, shader_dir, stages)
+    executor.shutdown(wait=False)
+#   executor.shutdown(wait=False)
+    pass
+#   pass
+
+def compile_slang(shader_dir: pl.Path, stages: list[tuple[str, str, str]]) -> SlangShader:
+    """
+    Compiles one shader program to WGSL with slangc, or collects the result prefetch_slang already started for it
+#   Compiles one shader program to WGSL with slangc, or collects the result prefetch_slang already started for it
+    (re-raising its compile error, if any). Each stage is (file name, entry point, stage).
+#   (re-raising its compile error, if any). Each stage is (file name, entry point, stage).
+    """
+    prefetched_shader: concurrent.futures.Future[SlangShader] | None = prefetched_shaders.pop((str(shader_dir.resolve()), tuple(stages)), None)
+#   prefetched_shader: concurrent.futures.Future[SlangShader] | None = prefetched_shaders.pop((str(shader_dir.resolve()), tuple(stages)), None)
+    if prefetched_shader is not None:
+#   if prefetched_shader is not None:
+        return prefetched_shader.result()
+#       return prefetched_shader.result()
+    return run_slangc(shader_dir=shader_dir, stages=stages)
+#   return run_slangc(shader_dir=shader_dir, stages=stages)
+
+def run_slangc(shader_dir: pl.Path, stages: list[tuple[str, str, str]]) -> SlangShader:
+    """
+    Compiles one shader program to WGSL with slangc. Each stage is (file name, entry point, stage);
+#   Compiles one shader program to WGSL with slangc. Each stage is (file name, entry point, stage);
+    a vertex and fragment file are compiled together so they share one parameter layout.
+#   a vertex and fragment file are compiled together so they share one parameter layout.
+    "import module_name;" declarations resolve module_name.slang against shader_dir.
+#   "import module_name;" declarations resolve module_name.slang against shader_dir.
+    """
+    cache_path: pl.Path | None = None
+#   cache_path: pl.Path | None = None
+    try:
+#   try:
+        cache_key: str = compute_shader_cache_key(shader_dir=shader_dir, stages=stages)
+#       cache_key: str = compute_shader_cache_key(shader_dir=shader_dir, stages=stages)
+        cache_path = SHADER_CACHE_DIR / f"{cache_key}.json"
+#       cache_path = SHADER_CACHE_DIR / f"{cache_key}.json"
+        if cache_path.is_file():
+#       if cache_path.is_file():
+            cached_payload: dict[str, typing.Any] = json.loads(cache_path.read_text(encoding="utf-8"))
+#           cached_payload: dict[str, typing.Any] = json.loads(cache_path.read_text(encoding="utf-8"))
+            return build_slang_shader(wgsl_code=cached_payload["wgsl"], reflection=cached_payload["reflection"])
+#           return build_slang_shader(wgsl_code=cached_payload["wgsl"], reflection=cached_payload["reflection"])
+    except (OSError, json.JSONDecodeError, KeyError, TypeError):
+#   except (OSError, json.JSONDecodeError, KeyError, TypeError):
+        pass
+#       pass
+
+    with tempfile.TemporaryDirectory() as temporary_dir:
+#   with tempfile.TemporaryDirectory() as temporary_dir:
+        wgsl_path: pl.Path = pl.Path(temporary_dir) / "program.wgsl"
+#       wgsl_path: pl.Path = pl.Path(temporary_dir) / "program.wgsl"
+        reflection_path: pl.Path = pl.Path(temporary_dir) / "program.json"
+#       reflection_path: pl.Path = pl.Path(temporary_dir) / "program.json"
+        command: list[str] = [str(SLANGC_PATH)]
+#       command: list[str] = [str(SLANGC_PATH)]
+        command += [str(shader_dir / file_name) for file_name, _, _ in stages]
+#       command += [str(shader_dir / file_name) for file_name, _, _ in stages]
+        for _, entry_point, stage in stages:
+#       for _, entry_point, stage in stages:
+            command += ["-entry", entry_point, "-stage", stage]
+#           command += ["-entry", entry_point, "-stage", stage]
+        # Warning 41018 (out parameter left unset on an early return) is disabled: the shaders keep the
+#       # Warning 41018 (out parameter left unset on an early return) is disabled: the shaders keep the
+        # GLSL convention of leaving out parameters undefined on the paths whose callers never read them.
+#       # GLSL convention of leaving out parameters undefined on the paths whose callers never read them.
+        command += ["-target", "wgsl", "-I", str(shader_dir), "-warnings-disable", "41018", "-o", str(wgsl_path), "-reflection-json", str(reflection_path)]
+#       command += ["-target", "wgsl", "-I", str(shader_dir), "-warnings-disable", "41018", "-o", str(wgsl_path), "-reflection-json", str(reflection_path)]
+        completed: subprocess.CompletedProcess[str] = subprocess.run(command, capture_output=True, text=True)
+#       completed: subprocess.CompletedProcess[str] = subprocess.run(command, capture_output=True, text=True)
+        diagnostics: str = (completed.stdout + completed.stderr).strip()
+#       diagnostics: str = (completed.stdout + completed.stderr).strip()
+        if completed.returncode != 0:
+#       if completed.returncode != 0:
+            raise RuntimeError(f"slangc failed for {[file_name for file_name, _, _ in stages]}:\n{diagnostics}")
+#           raise RuntimeError(f"slangc failed for {[file_name for file_name, _, _ in stages]}:\n{diagnostics}")
+        if diagnostics:
+#       if diagnostics:
+            print(f"[SLANG] {[file_name for file_name, _, _ in stages]}:\n{diagnostics}")
+#           print(f"[SLANG] {[file_name for file_name, _, _ in stages]}:\n{diagnostics}")
+        wgsl_code: str = wgsl_path.read_text(encoding="utf-8")
+#       wgsl_code: str = wgsl_path.read_text(encoding="utf-8")
+        # Slang opens a program that uses subgroup (wave) operations with the standard "enable subgroups;" directive,
+#       # Slang opens a program that uses subgroup (wave) operations with the standard "enable subgroups;" directive,
+        # which this wgpu's WGSL front end (naga) does not parse yet. naga gates the same builtins on the device's
+#       # which this wgpu's WGSL front end (naga) does not parse yet. naga gates the same builtins on the device's
+        # "subgroup" feature instead, so the directive is dropped and the operations themselves are left untouched.
+#       # "subgroup" feature instead, so the directive is dropped and the operations themselves are left untouched.
+        wgsl_code = wgsl_code.replace("enable subgroups;\n", "", 1)
+#       wgsl_code = wgsl_code.replace("enable subgroups;\n", "", 1)
+        reflection: dict[str, typing.Any] = json.loads(reflection_path.read_text(encoding="utf-8"))
+#       reflection: dict[str, typing.Any] = json.loads(reflection_path.read_text(encoding="utf-8"))
+
+    if cache_path is not None:
+#   if cache_path is not None:
+        try:
+#       try:
+            SHADER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+#           SHADER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            temp_fd, temp_name = tempfile.mkstemp(dir=str(SHADER_CACHE_DIR), suffix=".tmp")
+#           temp_fd, temp_name = tempfile.mkstemp(dir=str(SHADER_CACHE_DIR), suffix=".tmp")
+            try:
+#           try:
+                with os.fdopen(temp_fd, "w", encoding="utf-8") as temp_file:
+#               with os.fdopen(temp_fd, "w", encoding="utf-8") as temp_file:
+                    json.dump({"wgsl": wgsl_code, "reflection": reflection}, temp_file)
+#                   json.dump({"wgsl": wgsl_code, "reflection": reflection}, temp_file)
+                os.replace(temp_name, cache_path)
+#               os.replace(temp_name, cache_path)
+            except BaseException:
+#           except BaseException:
+                if os.path.exists(temp_name):
+#               if os.path.exists(temp_name):
+                    os.unlink(temp_name)
+#                   os.unlink(temp_name)
+                raise
+#               raise
+        except OSError:
+#       except OSError:
+            pass
+#           pass
+
+    return build_slang_shader(wgsl_code=wgsl_code, reflection=reflection)
+#   return build_slang_shader(wgsl_code=wgsl_code, reflection=reflection)
 
 class ShaderProgram:
     # A compiled Slang program and its single bind group layout (group 0). Global uniforms are staged
@@ -494,8 +589,8 @@ class ShaderProgram:
 #       # Fast-path scalar and small tuple/list uniforms through struct.pack_into to avoid per-field numpy array allocations.
         field: UniformField = self.shader.uniform_fields[name]
 #       field: UniformField = self.shader.uniform_fields[name]
-        if field.component_count == 1 and isinstance(value, (int, float, bool, np.number)):
-#       if field.component_count == 1 and isinstance(value, (int, float, bool, np.number)):
+        if field.component_count == 1 and isinstance(value, (int, float, bool, np.number, np.bool_)):
+#       if field.component_count == 1 and isinstance(value, (int, float, bool, np.number, np.bool_)):
             if field.scalar_format == "f":
 #           if field.scalar_format == "f":
                 struct.pack_into("<f", self.uniform_data, field.offset, float(value))
@@ -532,6 +627,10 @@ class ShaderProgram:
 #           return
         if isinstance(value, np.ndarray) and value.size == field.component_count and value.dtype == field.dtype:
 #       if isinstance(value, np.ndarray) and value.size == field.component_count and value.dtype == field.dtype:
+            if field.offset + value.nbytes > len(self.uniform_data):
+#           if field.offset + value.nbytes > len(self.uniform_data):
+                raise ValueError(f"{self.label}: uniform '{name}' exceeds uniform buffer bounds")
+#               raise ValueError(f"{self.label}: uniform '{name}' exceeds uniform buffer bounds")
             self.uniform_data[field.offset:field.offset + value.nbytes] = value.tobytes()
 #           self.uniform_data[field.offset:field.offset + value.nbytes] = value.tobytes()
             self.uniforms_dirty = True
@@ -544,6 +643,10 @@ class ShaderProgram:
 #       if packed.size != field.component_count:
             raise ValueError(f"{self.label}: uniform '{name}' expects {field.component_count} components, got {packed.size}")
 #           raise ValueError(f"{self.label}: uniform '{name}' expects {field.component_count} components, got {packed.size}")
+        if field.offset + packed.nbytes > len(self.uniform_data):
+#       if field.offset + packed.nbytes > len(self.uniform_data):
+            raise ValueError(f"{self.label}: uniform '{name}' exceeds uniform buffer bounds")
+#           raise ValueError(f"{self.label}: uniform '{name}' exceeds uniform buffer bounds")
         self.uniform_data[field.offset:field.offset + packed.nbytes] = packed.tobytes()
 #       self.uniform_data[field.offset:field.offset + packed.nbytes] = packed.tobytes()
         self.uniforms_dirty = True
@@ -561,6 +664,10 @@ class ShaderProgram:
 #       if len(data) != field.component_count * 4:
             raise ValueError(f"{self.label}: uniform '{name}' expects {field.component_count * 4} bytes, got {len(data)}")
 #           raise ValueError(f"{self.label}: uniform '{name}' expects {field.component_count * 4} bytes, got {len(data)}")
+        if field.offset + len(data) > len(self.uniform_data):
+#       if field.offset + len(data) > len(self.uniform_data):
+            raise ValueError(f"{self.label}: uniform '{name}' exceeds uniform buffer bounds")
+#           raise ValueError(f"{self.label}: uniform '{name}' exceeds uniform buffer bounds")
         self.uniform_data[field.offset:field.offset + len(data)] = data
 #       self.uniform_data[field.offset:field.offset + len(data)] = data
         self.uniforms_dirty = True

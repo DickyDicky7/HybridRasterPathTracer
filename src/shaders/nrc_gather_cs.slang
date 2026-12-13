@@ -859,36 +859,103 @@
     }
 //  }
 
+    float3 estimateMediumDirectLighting(float3 scatterPoint, float3 incomingDirection, float mediumAnisotropy) {
+//  float3 estimateMediumDirectLighting(float3 scatterPoint, float3 incomingDirection, float mediumAnisotropy) {
+        if (uPointLightCount <= 0) return float3(0.0);
+//      if (uPointLightCount <= 0) return float3(0.0);
+
+        float lightRand = randFloat();
+//      float lightRand = randFloat();
+        int lightIndex = max(0, uPointLightCount - 1);
+//      int lightIndex = max(0, uPointLightCount - 1);
+        for (int i = 0; i < uPointLightCount; i++) {
+//      for (int i = 0; i < uPointLightCount; i++) {
+            if (lightRand <= uPointLights[i].cdf) {
+//          if (lightRand <= uPointLights[i].cdf) {
+                lightIndex = i;
+//              lightIndex = i;
+                break;
+//              break;
+            }
+//          }
+        }
+//      }
+
+        float3 lightPos = uPointLights[lightIndex].position;
+//      float3 lightPos = uPointLights[lightIndex].position;
+        float lightRadius = uPointLights[lightIndex].radius;
+//      float lightRadius = uPointLights[lightIndex].radius;
+        float3 toLight = lightPos - scatterPoint;
+//      float3 toLight = lightPos - scatterPoint;
+        float distToLight = length(toLight);
+//      float distToLight = length(toLight);
+        float3 lightDir = toLight / max(distToLight, 1.0e-4);
+//      float3 lightDir = toLight / max(distToLight, 1.0e-4);
+        if (traverseShadowRay(scatterPoint, lightDir, distToLight)) return float3(0.0);
+//      if (traverseShadowRay(scatterPoint, lightDir, distToLight)) return float3(0.0);
+
+        float lightPdf = max(uPointLights[lightIndex].pdf, 1.0e-4);
+//      float lightPdf = max(uPointLights[lightIndex].pdf, 1.0e-4);
+        float lightProjectedArea = PI * lightRadius * lightRadius;
+//      float lightProjectedArea = PI * lightRadius * lightRadius;
+        float clampedDist = max(distToLight, lightRadius + 0.05);
+//      float clampedDist = max(distToLight, lightRadius + 0.05);
+        float distSq = clampedDist * clampedDist;
+//      float distSq = clampedDist * clampedDist;
+        float phaseValue = henyeyGreenstein(dot(incomingDirection, lightDir), mediumAnisotropy);
+//      float phaseValue = henyeyGreenstein(dot(incomingDirection, lightDir), mediumAnisotropy);
+        float shadowTransmittance = estimateMediumTransmittance<GatherRandom>(scatterPoint, lightDir, distToLight);
+//      float shadowTransmittance = estimateMediumTransmittance<GatherRandom>(scatterPoint, lightDir, distToLight);
+        return uPointLights[lightIndex].color * phaseValue * lightProjectedArea / distSq / lightPdf * shadowTransmittance;
+//      return uPointLights[lightIndex].color * phaseValue * lightProjectedArea / distSq / lightPdf * shadowTransmittance;
+    }
+//  }
+
+    float3 sampleGatherGGX(float3 normal, float roughness) {
+//  float3 sampleGatherGGX(float3 normal, float roughness) {
+        float randomAzimuth = randFloat();
+//      float randomAzimuth = randFloat();
+        float randomElevation = clamp(randFloat(), 0.0, 0.99999994);
+//      float randomElevation = clamp(randFloat(), 0.0, 0.99999994);
+        float alphaRoughness = roughness * roughness;
+//      float alphaRoughness = roughness * roughness;
+        float azimuthAngle = TWO_PI * randomAzimuth;
+//      float azimuthAngle = TWO_PI * randomAzimuth;
+        float cosElevation = sqrt((1.0 - randomElevation) / (1.0 + (alphaRoughness * alphaRoughness - 1.0) * randomElevation));
+//      float cosElevation = sqrt((1.0 - randomElevation) / (1.0 + (alphaRoughness * alphaRoughness - 1.0) * randomElevation));
+        float sinElevation = sqrt(max(0.0, 1.0 - cosElevation * cosElevation));
+//      float sinElevation = sqrt(max(0.0, 1.0 - cosElevation * cosElevation));
+        float3 basisHelper = (abs(normal.z) < 0.999) ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+//      float3 basisHelper = (abs(normal.z) < 0.999) ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+        float3 tangentAxis = normalize(cross(basisHelper, normal));
+//      float3 tangentAxis = normalize(cross(basisHelper, normal));
+        float3 bitangentAxis = cross(normal, tangentAxis);
+//      float3 bitangentAxis = cross(normal, tangentAxis);
+        return normalize(tangentAxis * (sinElevation * cos(azimuthAngle)) + bitangentAxis * (sinElevation * sin(azimuthAngle)) + normal * cosElevation);
+//      return normalize(tangentAxis * (sinElevation * cos(azimuthAngle)) + bitangentAxis * (sinElevation * sin(azimuthAngle)) + normal * cosElevation);
+    }
+//  }
+
     // Estimate of the outgoing radiance leaving a surface point, and the regression target for the
 //  // Estimate of the outgoing radiance leaving a surface point, and the regression target for the
-    // network: direct illumination at this vertex, plus one cosine-weighted bounce that terminates at
-//  // network: direct illumination at this vertex, plus one cosine-weighted bounce that terminates at
-    // the first cacheable vertex with a bootstrap read of the current cache. The network learns L_out,
-//  // the first cacheable vertex with a bootstrap read of the current cache. The network learns L_out,
-    // so callers add the result as-is without re-applying the surface albedo.
-//  // so callers add the result as-is without re-applying the surface albedo.
+    // network: direct illumination at this vertex, plus one Principled BSDF bounce that tracks
+//  // network: direct illumination at this vertex, plus one Principled BSDF bounce that tracks
+    // participating media and terminates at the first cacheable vertex with a bootstrap read of the
+//  // participating media and terminates at the first cacheable vertex with a bootstrap read of the
+    // current cache. The network learns L_out, so callers add the result as-is without re-applying
+//  // current cache. The network learns L_out, so callers add the result as-is without re-applying
+    // the surface albedo.
+//  // the surface albedo.
     //
 //  //
-    // No next event estimation runs at the bounce vertices, and that is deliberate: the cache already
-//  // No next event estimation runs at the bounce vertices, and that is deliberate: the cache already
-    // represents the full outgoing radiance at a vertex, direct light included, so an explicit
-//  // represents the full outgoing radiance at a vertex, direct light included, so an explicit
-    // direct-lighting estimate there would count one bounce of direct light twice (see the bootstrap
-//  // direct-lighting estimate there would count one bounce of direct light twice (see the bootstrap
-    // branch below). The loop runs up to three iterations only to trace through mirror and glass
-//  // branch below). The loop runs up to three iterations only to trace through mirror and glass
-    // vertices, where the cache is view dependent and cannot be read.
-//  // vertices, where the cache is view dependent and cannot be read.
-    //
-//  //
-    // A bounce that escapes the geometry ends on the environment, which is a genuine light source in
-//  // A bounce that escapes the geometry ends on the environment, which is a genuine light source in
-    // an open scene, so its radiance is added rather than dropped. Omitting it trains the network to
-//  // an open scene, so its radiance is added rather than dropped. Omitting it trains the network to
-    // ignore sky lighting, and every path hybrid_shading_cs.slang terminates on the cache then loses
-//  // ignore sky lighting, and every path hybrid_shading_cs.slang terminates on the cache then loses
-    // that contribution -- a bias that grows with how much of the scene sees the sky.
-//  // that contribution -- a bias that grows with how much of the scene sees the sky.
+    // No next event estimation runs at surface bounce vertices, and that is deliberate: the cache
+//  // No next event estimation runs at surface bounce vertices, and that is deliberate: the cache
+    // already represents the full outgoing radiance at a surface vertex (direct light included), so
+//  // already represents the full outgoing radiance at a surface vertex (direct light included), so
+    // an explicit direct-lighting estimate there would count one bounce of direct light twice.
+//  // an explicit direct-lighting estimate there would count one bounce of direct light twice.
+    // Medium scatter points are not cached, so they run medium NEE and continue via phase sampling.
+//  // Medium scatter points are not cached, so they run medium NEE and continue via phase sampling.
     float3 computeTrainingTarget(float3 surfacePoint, float3 surfaceNormal, float3 incomingDirection,
 //  float3 computeTrainingTarget(float3 surfacePoint, float3 surfaceNormal, float3 incomingDirection,
                                float3 albedo, float roughness, float metallic, float transmission) {
@@ -911,8 +978,8 @@
                           ? normalize(bounceDirUnnormalized) : surfaceNormal;
 //                        ? normalize(bounceDirUnnormalized) : surfaceNormal;
 
-        for (uint bounce = 0u; bounce < 3u; bounce++) {
-//      for (uint bounce = 0u; bounce < 3u; bounce++) {
+        for (uint bounce = 0u; bounce < 4u; bounce++) {
+//      for (uint bounce = 0u; bounce < 4u; bounce++) {
             float3 nextHitPoint;
 //          float3 nextHitPoint;
             float3 nextHitNormal;
@@ -923,12 +990,48 @@
 //          float2 nextTexcoord;
             float nextDistance;
 //          float nextDistance;
-            if (!traverseClosestHit(rayOrigin, rayDirection, INF, nextHitPoint, nextHitNormal, nextTriangleIndex, nextTexcoord, nextDistance)) {
-//          if (!traverseClosestHit(rayOrigin, rayDirection, INF, nextHitPoint, nextHitNormal, nextTriangleIndex, nextTexcoord, nextDistance)) {
-                // Escaped the geometry: the radiance left along this direction is the environment. The
-//              // Escaped the geometry: the radiance left along this direction is the environment. The
-                // bounce is cosine sampled, so throughput already carries albedo * cos / pdf.
-//              // bounce is cosine sampled, so throughput already carries albedo * cos / pdf.
+            bool hitSurface = traverseClosestHit(rayOrigin, rayDirection, INF, nextHitPoint, nextHitNormal, nextTriangleIndex, nextTexcoord, nextDistance);
+//          bool hitSurface = traverseClosestHit(rayOrigin, rayDirection, INF, nextHitPoint, nextHitNormal, nextTriangleIndex, nextTexcoord, nextDistance);
+
+            float mediumScatterDistance;
+//          float mediumScatterDistance;
+            int mediumVolumeIndex;
+//          int mediumVolumeIndex;
+            float mediumSegmentEnd = hitSurface ? nextDistance : INF;
+//          float mediumSegmentEnd = hitSurface ? nextDistance : INF;
+            if (sampleMediumScattering<GatherRandom>(rayOrigin, rayDirection, mediumSegmentEnd, mediumScatterDistance, mediumVolumeIndex)) {
+//          if (sampleMediumScattering<GatherRandom>(rayOrigin, rayDirection, mediumSegmentEnd, mediumScatterDistance, mediumVolumeIndex)) {
+                float3 scatterPoint = rayOrigin + rayDirection * mediumScatterDistance;
+//              float3 scatterPoint = rayOrigin + rayDirection * mediumScatterDistance;
+                float mediumAnisotropy = uMediumVolumes[mediumVolumeIndex].anisotropy;
+//              float mediumAnisotropy = uMediumVolumes[mediumVolumeIndex].anisotropy;
+                throughput *= uMediumVolumes[mediumVolumeIndex].albedo;
+//              throughput *= uMediumVolumes[mediumVolumeIndex].albedo;
+                targetRadiance += throughput * estimateMediumDirectLighting(scatterPoint, rayDirection, mediumAnisotropy);
+//              targetRadiance += throughput * estimateMediumDirectLighting(scatterPoint, rayDirection, mediumAnisotropy);
+                rayOrigin = scatterPoint;
+//              rayOrigin = scatterPoint;
+                rayDirection = sampleHenyeyGreenstein(rayDirection, mediumAnisotropy, randFloat(), randFloat());
+//              rayDirection = sampleHenyeyGreenstein(rayDirection, mediumAnisotropy, randFloat(), randFloat());
+                if (bounce > 0u && bounce + 1u < 4u) {
+//              if (bounce > 0u && bounce + 1u < 4u) {
+                    float survivalProbability = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 1.0);
+//                  float survivalProbability = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 1.0);
+                    if (randFloat() > survivalProbability) break;
+//                  if (randFloat() > survivalProbability) break;
+                    throughput /= survivalProbability;
+//                  throughput /= survivalProbability;
+                }
+//              }
+                continue;
+//              continue;
+            }
+//          }
+
+            if (!hitSurface) {
+//          if (!hitSurface) {
+                // Escaped the geometry: the radiance left along this direction is the environment.
+//              // Escaped the geometry: the radiance left along this direction is the environment.
                 targetRadiance += throughput * getSkyColor(rayDirection);
 //              targetRadiance += throughput * getSkyColor(rayDirection);
                 break;
@@ -943,26 +1046,6 @@
             Material hitMaterial = materials[hitMaterialIndex];
 //          Material hitMaterial = materials[hitMaterialIndex];
 
-            // Emissive geometry is a light source for this target, not something to skip. The reasoning
-//          // Emissive geometry is a light source for this target, not something to skip. The reasoning
-            // that emitters are "seen directly by the path tracer" only holds for emitters the camera
-//          // that emitters are "seen directly by the path tracer" only holds for emitters the camera
-            // can reach: hybrid_shading_cs.slang terminates a path at the vertex it reads the cache on,
-//          // can reach: hybrid_shading_cs.slang terminates a path at the vertex it reads the cache on,
-            // so nothing downstream ever reaches an emitter beyond it. Dropping the emission here
-//          // so nothing downstream ever reaches an emitter beyond it. Dropping the emission here
-            // deletes it from the render's indirect lighting outright, and estimateDirectLighting above
-//          // deletes it from the render's indirect lighting outright, and estimateDirectLighting above
-            // cannot cover for it either -- that samples uPointLights only, so mesh emitters are never
-//          // cannot cover for it either -- that samples uPointLights only, so mesh emitters are never
-            // next-event sampled at all. This scene lights four cubes purely by material emission.
-//          // next-event sampled at all. This scene lights four cubes purely by material emission.
-            //
-//          //
-            // The colour is whatever scatterPrincipled would have emitted at this vertex, mapped
-//          // The colour is whatever scatterPrincipled would have emitted at this vertex, mapped
-            // emitters included -- resolveSurfaceMaterial reproduces both of its branches.
-//          // emitters included -- resolveSurfaceMaterial reproduces both of its branches.
             float3 hitAlbedo;
 //          float3 hitAlbedo;
             float hitRoughness;
@@ -993,18 +1076,6 @@
 //          bool isCacheableVertex = (hitMetallic < 0.99 && hitTransmission < 0.01 && hitRoughness >= 0.05);
             if (isCacheableVertex) {
 //          if (isCacheableVertex) {
-                // The cache already represents the full outgoing radiance at a vertex (its own target
-//              // The cache already represents the full outgoing radiance at a vertex (its own target
-                // is direct + indirect), which is exactly why hybrid_shading_cs.slang skips next event
-//              // is direct + indirect), which is exactly why hybrid_shading_cs.slang skips next event
-                // estimation on the vertex it terminates a path at. So the bootstrap adds the cache
-//              // estimation on the vertex it terminates a path at. So the bootstrap adds the cache
-                // lookup alone: adding an explicit direct-lighting estimate here as well would count
-//              // lookup alone: adding an explicit direct-lighting estimate here as well would count
-                // one bounce of direct light twice, and the surplus compounds through the recursion
-//              // one bounce of direct light twice, and the surplus compounds through the recursion
-                // the next training pass builds on top of this target.
-//              // the next training pass builds on top of this target.
                 targetRadiance += throughput * evaluateNeuralRadianceCache(nextHitPoint, nextHitNormal);
 //              targetRadiance += throughput * evaluateNeuralRadianceCache(nextHitPoint, nextHitNormal);
                 break;
@@ -1014,24 +1085,46 @@
 
             // Mirror or glass: the cache is view dependent there, so carry the path on instead.
 //          // Mirror or glass: the cache is view dependent there, so carry the path on instead.
-            // Transmissive glass continues through to the far side rather than reflecting back as an opaque wall,
-//          // Transmissive glass continues through to the far side rather than reflecting back as an opaque wall,
-            // and mirrors follow specular reflection so indirect targets see outdoor sky and reflected rooms.
-//          // and mirrors follow specular reflection so indirect targets see outdoor sky and reflected rooms.
-            throughput *= hitAlbedo;
-//          throughput *= hitAlbedo;
             if (hitTransmission > 0.5) {
 //          if (hitTransmission > 0.5) {
+                throughput *= hitAlbedo;
+//              throughput *= hitAlbedo;
                 rayOrigin = nextHitPoint - nextHitNormal * EPSILON_OFFSET;
 //              rayOrigin = nextHitPoint - nextHitNormal * EPSILON_OFFSET;
             } else if (hitMetallic >= 0.99 || hitRoughness < 0.05) {
 //          } else if (hitMetallic >= 0.99 || hitRoughness < 0.05) {
+                // Sample rough/smooth metal reflection with the same GGX microfacet model as hybrid_shading_cs.slang
+//              // Sample rough/smooth metal reflection with the same GGX microfacet model as hybrid_shading_cs.slang
+                // so rough metals (e.g. ceiling frames, metallic furniture) do not bounce with lossless mirror energy.
+//              // so rough metals (e.g. ceiling frames, metallic furniture) do not bounce with lossless mirror energy.
+                float3 microfacetNormal = sampleGatherGGX(nextHitNormal, hitRoughness);
+//              float3 microfacetNormal = sampleGatherGGX(nextHitNormal, hitRoughness);
+                float3 reflectedDir = reflect(rayDirection, microfacetNormal);
+//              float3 reflectedDir = reflect(rayDirection, microfacetNormal);
+                if (dot(reflectedDir, nextHitNormal) <= 0.0) {
+//              if (dot(reflectedDir, nextHitNormal) <= 0.0) {
+                    break;
+//                  break;
+                }
+//              }
+                float bouncePdf;
+//              float bouncePdf;
+                float3 bounceBsdf = evalPrincipledBSDFAndPDF(rayDirection, reflectedDir, nextHitNormal,
+//              float3 bounceBsdf = evalPrincipledBSDFAndPDF(rayDirection, reflectedDir, nextHitNormal,
+                                                             hitAlbedo, hitRoughness, hitMetallic, hitTransmission, bouncePdf);
+//                                                           hitAlbedo, hitRoughness, hitMetallic, hitTransmission, bouncePdf);
+                float cosOutBounce = max(dot(nextHitNormal, reflectedDir), 0.0);
+//              float cosOutBounce = max(dot(nextHitNormal, reflectedDir), 0.0);
+                throughput *= min(bounceBsdf * cosOutBounce / max(bouncePdf, EPSILON_MATH), float3(1.0));
+//              throughput *= min(bounceBsdf * cosOutBounce / max(bouncePdf, EPSILON_MATH), float3(1.0));
                 rayOrigin = nextHitPoint + nextHitNormal * EPSILON_OFFSET;
 //              rayOrigin = nextHitPoint + nextHitNormal * EPSILON_OFFSET;
-                rayDirection = normalize(reflect(rayDirection, nextHitNormal));
-//              rayDirection = normalize(reflect(rayDirection, nextHitNormal));
+                rayDirection = reflectedDir;
+//              rayDirection = reflectedDir;
             } else {
 //          } else {
+                throughput *= hitAlbedo;
+//              throughput *= hitAlbedo;
                 rayOrigin = nextHitPoint + nextHitNormal * EPSILON_OFFSET;
 //              rayOrigin = nextHitPoint + nextHitNormal * EPSILON_OFFSET;
                 float3 continueDirUnnormalized = nextHitNormal + randomUnitVector();
@@ -1043,8 +1136,8 @@
             }
 //          }
 
-            if (bounce > 0u && bounce + 1u < 3u) {
-//          if (bounce > 0u && bounce + 1u < 3u) {
+            if (bounce > 0u && bounce + 1u < 4u) {
+//          if (bounce > 0u && bounce + 1u < 4u) {
                 float survivalProbability = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 1.0);
 //              float survivalProbability = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 1.0);
                 if (randFloat() > survivalProbability) break;

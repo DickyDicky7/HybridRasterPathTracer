@@ -115,12 +115,23 @@ class SceneBuilder:
         return (tangent[0], tangent[1], tangent[2])
 #       return (tangent[0], tangent[1], tangent[2])
 
+    def _rotation_matrix(self, rotation: vec3f32) -> rr.Matrix44:
+#   def _rotation_matrix(self, rotation: vec3f32) -> rr.Matrix44:
+        # pyrr.Matrix44.from_eulers takes (pitch=X, roll=Z, yaw=Y), while callers pass Euler angles as (rx, ry, rz).
+#       # pyrr.Matrix44.from_eulers takes (pitch=X, roll=Z, yaw=Y), while callers pass Euler angles as (rx, ry, rz).
+        return rr.Matrix44.from_eulers((rotation[0], rotation[2], rotation[1]))
+#       return rr.Matrix44.from_eulers((rotation[0], rotation[2], rotation[1]))
+
     def add_cube(self, position: vec3f32, rotation: vec3f32, scale: vec3f32, material_index: int) -> None:
 #   def add_cube(self, position: vec3f32, rotation: vec3f32, scale: vec3f32, material_index: int) -> None:
+        if material_index < 0 or material_index >= len(self.materials):
+#       if material_index < 0 or material_index >= len(self.materials):
+            raise IndexError(f"Material index {material_index} out of range (0..{len(self.materials) - 1})")
+#           raise IndexError(f"Material index {material_index} out of range (0..{len(self.materials) - 1})")
         matrix_translation: rr.Matrix44 = rr.Matrix44.from_translation(position)
 #       matrix_translation: rr.Matrix44 = rr.Matrix44.from_translation(position)
-        matrix_rotation: rr.Matrix44 = rr.Matrix44.from_eulers(rotation)
-#       matrix_rotation: rr.Matrix44 = rr.Matrix44.from_eulers(rotation)
+        matrix_rotation: rr.Matrix44 = self._rotation_matrix(rotation)
+#       matrix_rotation: rr.Matrix44 = self._rotation_matrix(rotation)
         matrix_scale: rr.Matrix44 = rr.Matrix44.from_scale(scale)
 #       matrix_scale: rr.Matrix44 = rr.Matrix44.from_scale(scale)
         matrix: npt.NDArray[np.float32] = (matrix_translation * matrix_rotation * matrix_scale).astype(dtype=np.float32)
@@ -136,10 +147,14 @@ class SceneBuilder:
 
     def add_plane(self, position: vec3f32, rotation: vec3f32, scale: vec3f32, material_index: int) -> None:
 #   def add_plane(self, position: vec3f32, rotation: vec3f32, scale: vec3f32, material_index: int) -> None:
+        if material_index < 0 or material_index >= len(self.materials):
+#       if material_index < 0 or material_index >= len(self.materials):
+            raise IndexError(f"Material index {material_index} out of range (0..{len(self.materials) - 1})")
+#           raise IndexError(f"Material index {material_index} out of range (0..{len(self.materials) - 1})")
         matrix_translation: rr.Matrix44 = rr.Matrix44.from_translation(position)
 #       matrix_translation: rr.Matrix44 = rr.Matrix44.from_translation(position)
-        matrix_rotation: rr.Matrix44 = rr.Matrix44.from_eulers(rotation)
-#       matrix_rotation: rr.Matrix44 = rr.Matrix44.from_eulers(rotation)
+        matrix_rotation: rr.Matrix44 = self._rotation_matrix(rotation)
+#       matrix_rotation: rr.Matrix44 = self._rotation_matrix(rotation)
         matrix_scale: rr.Matrix44 = rr.Matrix44.from_scale(scale)
 #       matrix_scale: rr.Matrix44 = rr.Matrix44.from_scale(scale)
         matrix: npt.NDArray[np.float32] = (matrix_translation * matrix_rotation * matrix_scale).astype(dtype=np.float32)
@@ -155,12 +170,16 @@ class SceneBuilder:
 
     def load_model(self, path: str, position: vec3f32, rotation: vec3f32, scale: vec3f32, material_indices: list[int] | int) -> None:
 #   def load_model(self, path: str, position: vec3f32, rotation: vec3f32, scale: vec3f32, material_indices: list[int] | int) -> None:
+        if isinstance(material_indices, list) and len(material_indices) == 0:
+#       if isinstance(material_indices, list) and len(material_indices) == 0:
+            raise ValueError(f"material_indices must not be empty when loading model: {path}")
+#           raise ValueError(f"material_indices must not be empty when loading model: {path}")
         # Construct the Model Matrix (T * R * S) to transform vertices from local to world space
 #       # Construct the Model Matrix (T * R * S) to transform vertices from local to world space
         matrix_translation: rr.Matrix44 = rr.Matrix44.from_translation(position)
 #       matrix_translation: rr.Matrix44 = rr.Matrix44.from_translation(position)
-        matrix_rotation: rr.Matrix44 = rr.Matrix44.from_eulers(rotation)
-#       matrix_rotation: rr.Matrix44 = rr.Matrix44.from_eulers(rotation)
+        matrix_rotation: rr.Matrix44 = self._rotation_matrix(rotation)
+#       matrix_rotation: rr.Matrix44 = self._rotation_matrix(rotation)
         matrix_scale: rr.Matrix44 = rr.Matrix44.from_scale(scale)
 #       matrix_scale: rr.Matrix44 = rr.Matrix44.from_scale(scale)
         model_matrix: npt.NDArray[np.float32] = (matrix_translation * matrix_rotation * matrix_scale).astype(dtype=np.float32)
@@ -250,6 +269,10 @@ class SceneBuilder:
 #                           print(f"Warning: Mesh material index {mesh.materialindex} out of bounds for provided list.")
                             current_material_index = material_indices[0] # Fallback
 #                           current_material_index = material_indices[0] # Fallback
+                    if current_material_index < 0 or current_material_index >= len(self.materials):
+#                   if current_material_index < 0 or current_material_index >= len(self.materials):
+                        raise IndexError(f"Material index {current_material_index} out of range (0..{len(self.materials) - 1})")
+#                       raise IndexError(f"Material index {current_material_index} out of range (0..{len(self.materials) - 1})")
 
                     # Skip non-triangle point/line submeshes produced by SortByPType or empty meshes
 #                   # Skip non-triangle point/line submeshes produced by SortByPType or empty meshes
@@ -804,8 +827,8 @@ class SceneBuilder:
 #       self.cube_instance_data.clear()
         self.plane_instance_data.clear()
 #       self.plane_instance_data.clear()
-        # Strip zero-area / degenerate triangles so the BVH never wastes leaves on un-intersectable primitives
-#       # Strip zero-area / degenerate triangles so the BVH never wastes leaves on un-intersectable primitives
+        # Strip non-finite or zero-area / degenerate triangles so the BVH never sees Inf/NaN or un-intersectable primitives
+#       # Strip non-finite or zero-area / degenerate triangles so the BVH never sees Inf/NaN or un-intersectable primitives
         if len(world_triangles) > 0:
 #       if len(world_triangles) > 0:
             edge1_vec: npt.NDArray[np.float32] = world_triangles[:, 1, :] - world_triangles[:, 0, :]
@@ -814,8 +837,8 @@ class SceneBuilder:
 #           edge2_vec: npt.NDArray[np.float32] = world_triangles[:, 2, :] - world_triangles[:, 0, :]
             cross_vec: npt.NDArray[np.float32] = np.cross(edge1_vec, edge2_vec)
 #           cross_vec: npt.NDArray[np.float32] = np.cross(edge1_vec, edge2_vec)
-            valid_tri_mask: npt.NDArray[np.bool_] = np.sum(cross_vec * cross_vec, axis=1) > 1.0e-14
-#           valid_tri_mask: npt.NDArray[np.bool_] = np.sum(cross_vec * cross_vec, axis=1) > 1.0e-14
+            valid_tri_mask: npt.NDArray[np.bool_] = np.all(np.isfinite(world_triangles), axis=(1, 2)) & (np.sum(cross_vec * cross_vec, axis=1) > 1.0e-14)
+#           valid_tri_mask: npt.NDArray[np.bool_] = np.all(np.isfinite(world_triangles), axis=(1, 2)) & (np.sum(cross_vec * cross_vec, axis=1) > 1.0e-14)
             if not bool(np.all(valid_tri_mask)):
 #           if not bool(np.all(valid_tri_mask)):
                 world_triangles = np.ascontiguousarray(world_triangles[valid_tri_mask])
@@ -854,22 +877,30 @@ class SceneBuilder:
 #       # Fully vectorized slice assignment: the old per-vertex Python list cost seconds of load
         # time and hundreds of MB of transient memory on large scenes.
 #       # time and hundreds of MB of transient memory on large scenes.
-        packed_vertices: npt.NDArray[np.float32] = np.empty((num_triangles, 3, 3, 4), dtype=np.float32)
-#       packed_vertices: npt.NDArray[np.float32] = np.empty((num_triangles, 3, 3, 4), dtype=np.float32)
-        packed_vertices[:, :, 0, :3] = world_triangles
-#       packed_vertices[:, :, 0, :3] = world_triangles
-        packed_vertices[:, :, 0, 3] = world_uvs[:, :, 0]
-#       packed_vertices[:, :, 0, 3] = world_uvs[:, :, 0]
-        packed_vertices[:, :, 1, :3] = world_normals
-#       packed_vertices[:, :, 1, :3] = world_normals
-        packed_vertices[:, :, 1, 3] = world_uvs[:, :, 1]
-#       packed_vertices[:, :, 1, 3] = world_uvs[:, :, 1]
-        packed_vertices[:, :, 2, :3] = world_tangents
-#       packed_vertices[:, :, 2, :3] = world_tangents
-        packed_vertices[:, :, 2, 3] = world_material_indices[:, None]
-#       packed_vertices[:, :, 2, 3] = world_material_indices[:, None]
-        world_vertices: npt.NDArray[np.float32] = packed_vertices
-#       world_vertices: npt.NDArray[np.float32] = packed_vertices
+        if num_triangles > 0:
+#       if num_triangles > 0:
+            packed_vertices: npt.NDArray[np.float32] = np.empty((num_triangles, 3, 3, 4), dtype=np.float32)
+#           packed_vertices: npt.NDArray[np.float32] = np.empty((num_triangles, 3, 3, 4), dtype=np.float32)
+            packed_vertices[:, :, 0, :3] = world_triangles
+#           packed_vertices[:, :, 0, :3] = world_triangles
+            packed_vertices[:, :, 0, 3] = world_uvs[:, :, 0]
+#           packed_vertices[:, :, 0, 3] = world_uvs[:, :, 0]
+            packed_vertices[:, :, 1, :3] = world_normals
+#           packed_vertices[:, :, 1, :3] = world_normals
+            packed_vertices[:, :, 1, 3] = world_uvs[:, :, 1]
+#           packed_vertices[:, :, 1, 3] = world_uvs[:, :, 1]
+            packed_vertices[:, :, 2, :3] = world_tangents
+#           packed_vertices[:, :, 2, :3] = world_tangents
+            packed_vertices[:, :, 2, 3] = world_material_indices[:, None]
+#           packed_vertices[:, :, 2, 3] = world_material_indices[:, None]
+            world_vertices: npt.NDArray[np.float32] = packed_vertices
+#           world_vertices: npt.NDArray[np.float32] = packed_vertices
+        else:
+#       else:
+            # Keep one zeroed degenerate triangle so WebGPU storage / vertex bindings satisfy minBindingSize on empty scenes.
+#           # Keep one zeroed degenerate triangle so WebGPU storage / vertex bindings satisfy minBindingSize on empty scenes.
+            world_vertices = np.zeros((1, 3, 3, 4), dtype=np.float32)
+#           world_vertices = np.zeros((1, 3, 3, 4), dtype=np.float32)
 
         packed_materials = []
 #       packed_materials = []

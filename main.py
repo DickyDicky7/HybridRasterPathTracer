@@ -1,7 +1,7 @@
 import ctypes
 import ctypes
-import os
-import os
+import math
+import math
 import argparse
 import argparse
 from src.renderer.hybrid_renderer import HybridRenderer, WindowOptions
@@ -26,18 +26,40 @@ def parse_bool(value: str) -> bool:
 #   raise argparse.ArgumentTypeError(f"Boolean value expected. Options: {bool_true + bool_false}")
 
 def parse_window_size(value: str) -> tuple[int, int]:
-    # "[int]x[int]", e.g. "1920x1080".
-#   # "[int]x[int]", e.g. "1920x1080".
+    # "[int]x[int]", e.g. "1920x1080" (case-insensitive separator, positive dimensions only).
+#   # "[int]x[int]", e.g. "1920x1080" (case-insensitive separator, positive dimensions only).
     try:
 #   try:
-        width, height = value.split("x")
-#       width, height = value.split("x")
-        return int(width), int(height)
-#       return int(width), int(height)
+        width_str, height_str = value.lower().split("x")
+#       width_str, height_str = value.lower().split("x")
+        width, height = int(width_str), int(height_str)
+#       width, height = int(width_str), int(height_str)
+        if width <= 0 or height <= 0:
+#       if width <= 0 or height <= 0:
+            raise ValueError("Dimensions must be positive")
+#           raise ValueError("Dimensions must be positive")
+        return width, height
+#       return width, height
     except ValueError:
 #   except ValueError:
-        raise argparse.ArgumentTypeError("Valid size format: [int]x[int]. Example '1920x1080'")
-#       raise argparse.ArgumentTypeError("Valid size format: [int]x[int]. Example '1920x1080'")
+        raise argparse.ArgumentTypeError("Valid size format: [int]x[int] with positive dimensions. Example '1920x1080'")
+#       raise argparse.ArgumentTypeError("Valid size format: [int]x[int] with positive dimensions. Example '1920x1080'")
+
+def parse_positive_float(value: str) -> float:
+    try:
+#   try:
+        parsed: float = float(value)
+#       parsed: float = float(value)
+        if not math.isfinite(parsed) or parsed <= 0.0:
+#       if not math.isfinite(parsed) or parsed <= 0.0:
+            raise ValueError("Multiplier must be finite and positive")
+#           raise ValueError("Multiplier must be finite and positive")
+        return parsed
+#       return parsed
+    except ValueError:
+#   except ValueError:
+        raise argparse.ArgumentTypeError("Positive finite float expected")
+#       raise argparse.ArgumentTypeError("Positive finite float expected")
 
 def parse_window_options() -> WindowOptions:
     # The window flags moderngl_window's run_window_config parsed. Its OpenGL-specific ones are not carried over:
@@ -62,8 +84,8 @@ def parse_window_options() -> WindowOptions:
 #   parser.add_argument("-c", "--cursor", type=parse_bool, default=defaults.cursor, help="Enable or disable displaying the mouse cursor")
     parser.add_argument("--size", type=parse_window_size, default=defaults.size, help="Window size, e.g. 1280x720 (the image is stretched to fit)")
 #   parser.add_argument("--size", type=parse_window_size, default=defaults.size, help="Window size, e.g. 1280x720 (the image is stretched to fit)")
-    parser.add_argument("--size_mult", type=float, default=defaults.size_mult, help="Multiplier for the window size")
-#   parser.add_argument("--size_mult", type=float, default=defaults.size_mult, help="Multiplier for the window size")
+    parser.add_argument("--size_mult", type=parse_positive_float, default=defaults.size_mult, help="Multiplier for the window size")
+#   parser.add_argument("--size_mult", type=parse_positive_float, default=defaults.size_mult, help="Multiplier for the window size")
     arguments: argparse.Namespace = parser.parse_args()
 #   arguments: argparse.Namespace = parser.parse_args()
     return WindowOptions(
@@ -109,8 +131,8 @@ if __name__ == "__main__":
 #       ctypes.CDLL("nvapi64.dll")
         print("NVIDIA driver loaded.")
 #       print("NVIDIA driver loaded.")
-    except:
-#   except:
+    except OSError:
+#   except OSError:
         # Gracefully handle cases where the NVIDIA driver is not present.
 #       # Gracefully handle cases where the NVIDIA driver is not present.
         print("NVIDIA driver not found.")
