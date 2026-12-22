@@ -32,3 +32,11 @@ project_db
 # assimp
 windows-x64-v6.0.4.zip
 windows-x64-v6.0.4.zip
+windows-x64-v6.0.6.zip
+windows-x64-v6.0.6.zip
+
+
+# third-party reference clones
+# third-party reference clones
+/github/
+/github/

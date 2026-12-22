@@ -2456,8 +2456,12 @@
             float3 bounceDirectRadiance = emission;
 //          float3 bounceDirectRadiance = emission;
 
-            if (!isScattered) {
-//          if (!isScattered) {
+            // Emitters end the path here. A rejected BSDF sample only ends the indirect path: direct lighting below is an
+//          // Emitters end the path here. A rejected BSDF sample only ends the indirect path: direct lighting below is an
+            // independent estimator, so it must still run or rough surfaces lose light in proportion to the rejection rate.
+//          // independent estimator, so it must still run or rough surfaces lose light in proportion to the rejection rate.
+            if (!isScattered && any(emission > float3(0.0))) {
+//          if (!isScattered && any(emission > float3(0.0))) {
                 break;
 //              break;
             }
@@ -2718,6 +2722,15 @@
 //          if (depth >= 1 && uCacheBlendFactor > 0.0 && !scatterIsDelta) {
                 writeCache(hitPoint, rayHitResult.hitSurfaceNormal, bounceDirectRadiance);
 //              writeCache(hitPoint, rayHitResult.hitSurfaceNormal, bounceDirectRadiance);
+            }
+//          }
+
+            // No valid continuation direction was sampled: stop after direct lighting has been added.
+//          // No valid continuation direction was sampled: stop after direct lighting has been added.
+            if (!isScattered) {
+//          if (!isScattered) {
+                break;
+//              break;
             }
 //          }
 
