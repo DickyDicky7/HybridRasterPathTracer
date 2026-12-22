@@ -179,10 +179,6 @@ class HybridRenderer:
 #       self.is_nrc_enabled: bool = True
         self.is_restir_enabled: bool = True
 #       self.is_restir_enabled: bool = True
-        self.is_vrt_enabled: bool = True
-#       self.is_vrt_enabled: bool = True
-        self.is_vrt_visualize: bool = False
-#       self.is_vrt_visualize: bool = False
         # Volumetrics: the ray-marched sky cloud layer and the in-scene participating media. Each only
 #       # Volumetrics: the ray-marched sky cloud layer and the in-scene participating media. Each only
         # takes effect in scenes that define it (BaseScene.sky_clouds_enabled / get_medium_volumes).
@@ -702,19 +698,6 @@ class HybridRenderer:
 #       self.nrc_position_offset: vec3f32 = (0.0, 0.0, 0.0)
         self.nrc_position_scale: float = 1.0
 #       self.nrc_position_scale: float = 1.0
-        cache_entry_count: int = 131072
-#       cache_entry_count: int = 131072
-        # 3 vec4s per entry (radiance+count, position+key, normal+frame): the reserved 4th vec4
-#       # 3 vec4s per entry (radiance+count, position+key, normal+frame): the reserved 4th vec4
-        # was never read or needed for std430 alignment, so dropping it cuts every cache
-#       # was never read or needed for std430 alignment, so dropping it cuts every cache
-        # read/write in the bounce loop by 25% and shrinks the buffer 8MB -> 6MB.
-#       # read/write in the bounce loop by 25% and shrinks the buffer 8MB -> 6MB.
-        cache_floats_per_entry: int = 12
-#       cache_floats_per_entry: int = 12
-        self.ssbo_radiance_cache: wgpu.GPUBuffer = self.create_buffer(data=np.zeros(cache_entry_count * cache_floats_per_entry, dtype=np.float32).tobytes(), label="radiance cache")
-#       self.ssbo_radiance_cache: wgpu.GPUBuffer = self.create_buffer(data=np.zeros(cache_entry_count * cache_floats_per_entry, dtype=np.float32).tobytes(), label="radiance cache")
-
         # 4. Spatiotemporal ReSTIR Reservoirs Buffers (two 1-frame 32B/pixel buffers: persistent final + scratch temporal)
 #       # 4. Spatiotemporal ReSTIR Reservoirs Buffers (two 1-frame 32B/pixel buffers: persistent final + scratch temporal)
         reservoir_floats_per_item: int = 8
@@ -934,8 +917,6 @@ class HybridRenderer:
 #           "vertices": self.buffer_global_vertices,
             "materials": self.ssbo_materials,
 #           "materials": self.ssbo_materials,
-            "cacheEntries": self.ssbo_radiance_cache,
-#           "cacheEntries": self.ssbo_radiance_cache,
             "sampleReservoirs": self.ssbo_sample_reservoirs,
 #           "sampleReservoirs": self.ssbo_sample_reservoirs,
             "currentReservoirs": self.ssbo_sample_reservoirs,
@@ -1611,8 +1592,8 @@ class HybridRenderer:
         self.reset_neural_cache_weights()
 #       self.reset_neural_cache_weights()
 
-        # Flush reservoirs and cache
-#       # Flush reservoirs and cache
+        # Flush reservoirs
+#       # Flush reservoirs
         w_res, h_res = self.window_size
 #       w_res, h_res = self.window_size
         reservoir_floats_per_item: int = 8
@@ -1623,8 +1604,6 @@ class HybridRenderer:
 #       self.device.queue.write_buffer(self.ssbo_sample_reservoirs, 0, empty_reservoir_bytes)
         self.device.queue.write_buffer(self.ssbo_restir_temporal_reservoirs, 0, empty_reservoir_bytes)
 #       self.device.queue.write_buffer(self.ssbo_restir_temporal_reservoirs, 0, empty_reservoir_bytes)
-        self.clear_radiance_cache()
-#       self.clear_radiance_cache()
 
         # Setup HDRI / Environment
 #       # Setup HDRI / Environment
@@ -1715,17 +1694,6 @@ class HybridRenderer:
 #       self.current_scene_index = index % len(self.scenes)
         self.set_scene(scene=self.scenes[self.current_scene_index])
 #       self.set_scene(scene=self.scenes[self.current_scene_index])
-        pass
-#       pass
-
-    def clear_radiance_cache(self) -> None:
-#   def clear_radiance_cache(self) -> None:
-        cache_entry_count: int = 131072
-#       cache_entry_count: int = 131072
-        cache_floats_per_entry: int = 12
-#       cache_floats_per_entry: int = 12
-        self.device.queue.write_buffer(self.ssbo_radiance_cache, 0, np.zeros(cache_entry_count * cache_floats_per_entry, dtype=np.float32).tobytes())
-#       self.device.queue.write_buffer(self.ssbo_radiance_cache, 0, np.zeros(cache_entry_count * cache_floats_per_entry, dtype=np.float32).tobytes())
         pass
 #       pass
 
@@ -2470,22 +2438,12 @@ class HybridRenderer:
 #           self.use_hdri, self.is_sky_clouds_active, self.current_scene.sky_cloud_coverage, self.current_scene.sky_cloud_density,
             self.is_media_enabled, self.current_scene_index, self.nrc_position_offset, self.nrc_position_scale, w, h, ray_cone_texel_scale,
 #           self.is_media_enabled, self.current_scene_index, self.nrc_position_offset, self.nrc_position_scale, w, h, ray_cone_texel_scale,
-            self.is_nrc_enabled, self.is_restir_enabled, self.is_vrt_enabled, self.is_vrt_visualize,
-#           self.is_nrc_enabled, self.is_restir_enabled, self.is_vrt_enabled, self.is_vrt_visualize,
+            self.is_nrc_enabled, self.is_restir_enabled,
+#           self.is_nrc_enabled, self.is_restir_enabled,
         )
 #       )
         if self.last_uploaded_shading_static != shading_static_key:
 #       if self.last_uploaded_shading_static != shading_static_key:
-            # Keep the legacy hash radiance cache disabled (0.0) in both NRC-on and NRC-off modes:
-#           # Keep the legacy hash radiance cache disabled (0.0) in both NRC-on and NRC-off modes:
-            # blending 0.5 when NRC is off introduces -6% to -10% direct-only bias and non-atomic races,
-#           # blending 0.5 when NRC is off introduces -6% to -10% direct-only bias and non-atomic races,
-            # whereas 0.0 makes toggling NRC off fall back cleanly to unbiased path tracing.
-#           # whereas 0.0 makes toggling NRC off fall back cleanly to unbiased path tracing.
-            if "uCacheBlendFactor" in self.program_shading:
-#           if "uCacheBlendFactor" in self.program_shading:
-                self.program_shading["uCacheBlendFactor"] = 0.0
-#               self.program_shading["uCacheBlendFactor"] = 0.0
             if "uUseHdri" in self.program_shading:
 #           if "uUseHdri" in self.program_shading:
                 self.program_shading["uUseHdri"] = self.use_hdri
@@ -2502,14 +2460,6 @@ class HybridRenderer:
 #           if "uReSTIREnabled" in self.program_shading:
                 self.program_shading["uReSTIREnabled"] = self.is_restir_enabled
 #               self.program_shading["uReSTIREnabled"] = self.is_restir_enabled
-            if "uVRTEnabled" in self.program_shading:
-#           if "uVRTEnabled" in self.program_shading:
-                self.program_shading["uVRTEnabled"] = self.is_vrt_enabled
-#               self.program_shading["uVRTEnabled"] = self.is_vrt_enabled
-            if "uVRTVisualize" in self.program_shading:
-#           if "uVRTVisualize" in self.program_shading:
-                self.program_shading["uVRTVisualize"] = self.is_vrt_visualize
-#               self.program_shading["uVRTVisualize"] = self.is_vrt_visualize
             if "uNRCPositionOffset" in self.program_shading:
 #           if "uNRCPositionOffset" in self.program_shading:
                 self.program_shading["uNRCPositionOffset"] = self.nrc_position_offset
@@ -2991,28 +2941,12 @@ class HybridRenderer:
 #           if self.is_nrc_enabled:
                 self.reset_neural_cache_weights()
 #               self.reset_neural_cache_weights()
-            else:
-#           else:
-                self.clear_radiance_cache()
-#               self.clear_radiance_cache()
             self.frame_count = 0
 #           self.frame_count = 0
         elif key == "R":
 #       elif key == "R":
             self.is_restir_enabled = not self.is_restir_enabled
 #           self.is_restir_enabled = not self.is_restir_enabled
-            self.frame_count = 0
-#           self.frame_count = 0
-        elif key == "V":
-#       elif key == "V":
-            self.is_vrt_enabled = not self.is_vrt_enabled
-#           self.is_vrt_enabled = not self.is_vrt_enabled
-            self.frame_count = 0
-#           self.frame_count = 0
-        elif key == "H":
-#       elif key == "H":
-            self.is_vrt_visualize = not self.is_vrt_visualize
-#           self.is_vrt_visualize = not self.is_vrt_visualize
             self.frame_count = 0
 #           self.frame_count = 0
         elif key == "C":
@@ -3025,10 +2959,6 @@ class HybridRenderer:
 #           if self.is_nrc_enabled:
                 self.reset_neural_cache_weights()
 #               self.reset_neural_cache_weights()
-            else:
-#           else:
-                self.clear_radiance_cache()
-#               self.clear_radiance_cache()
             self.frame_count = 0
 #           self.frame_count = 0
         elif key == "M":
@@ -3039,10 +2969,6 @@ class HybridRenderer:
 #           if self.is_nrc_enabled:
                 self.reset_neural_cache_weights()
 #               self.reset_neural_cache_weights()
-            else:
-#           else:
-                self.clear_radiance_cache()
-#               self.clear_radiance_cache()
             self.frame_count = 0
 #           self.frame_count = 0
         elif key == "TAB":

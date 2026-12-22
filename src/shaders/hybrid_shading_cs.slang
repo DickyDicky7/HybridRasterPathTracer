@@ -110,24 +110,6 @@
     StructuredBuffer<Material> materials;
 //  StructuredBuffer<Material> materials;
 
-    struct RadianceCacheEntry {
-//  struct RadianceCacheEntry {
-        float4 accumulatedRadianceAndSampleCount; // rgb = running radiance accumulator; w = sample count, saturating at CACHE_MAX_SAMPLES so the average keeps adapting
-//      float4 accumulatedRadianceAndSampleCount; // rgb = running radiance accumulator; w = sample count, saturating at CACHE_MAX_SAMPLES so the average keeps adapting
-        float4 worldPositionAndHashKey; // xyz = world position of the cached point (for spatial-proximity validation on read); w = bit-packed hash key identifying the occupying entry
-//      float4 worldPositionAndHashKey; // xyz = world position of the cached point (for spatial-proximity validation on read); w = bit-packed hash key identifying the occupying entry
-        float4 surfaceNormalAndLastWriteFrame; // xyz = surface normal, gated against the query normal to reject mismatched surfaces; w = frame index of the last write, used for stale-entry eviction
-//      float4 surfaceNormalAndLastWriteFrame; // xyz = surface normal, gated against the query normal to reject mismatched surfaces; w = frame index of the last write, used for stale-entry eviction
-        // The former reservedPadding vec4 was removed: three vec4s already satisfy std430
-//      // The former reservedPadding vec4 was removed: three vec4s already satisfy std430
-        // alignment, and dropping the dead 16 bytes cuts every cache entry read/write by 25%.
-//      // alignment, and dropping the dead 16 bytes cuts every cache entry read/write by 25%.
-    };
-//  };
-
-    RWStructuredBuffer<RadianceCacheEntry> cacheEntries;
-//  RWStructuredBuffer<RadianceCacheEntry> cacheEntries;
-
     // Compact 32-byte final ReSTIR DI reservoirs written by restir_spatial_cs.slang (bound read-only here).
 //  // Compact 32-byte final ReSTIR DI reservoirs written by restir_spatial_cs.slang (bound read-only here).
     StructuredBuffer<Reservoir> sampleReservoirs;
@@ -187,16 +169,10 @@
 //  uniform float2 uJitter;
     uniform uint uCacheFrameCounter;
 //  uniform uint uCacheFrameCounter;
-    uniform float uCacheBlendFactor;
-//  uniform float uCacheBlendFactor;
     uniform int uNRCEnabled;
 //  uniform int uNRCEnabled;
     uniform int uReSTIREnabled;
 //  uniform int uReSTIREnabled;
-    uniform int uVRTEnabled;
-//  uniform int uVRTEnabled;
-    uniform int uVRTVisualize;
-//  uniform int uVRTVisualize;
     uniform int2 uResolution;
 //  uniform int2 uResolution;
     uniform float uRayConeTexelScale;
@@ -226,32 +202,6 @@
 //  static const float EPSILON_OFFSET = 0.001;
     static const float MISS_DISTANCE = INF;
 //  static const float MISS_DISTANCE = INF;
-    // Variable Rate Tracing (VRT) rate classes; the value is the number of pixels that share one traced ray.
-//  // Variable Rate Tracing (VRT) rate classes; the value is the number of pixels that share one traced ray.
-    static const uint VRT_RATE_1X1 = 0u; // 1 ray per 1x1 block (100% ray budget)
-//  static const uint VRT_RATE_1X1 = 0u; // 1 ray per 1x1 block (100% ray budget)
-    static const uint VRT_RATE_2X1 = 1u; // 1 ray per 2x1 block (50% ray budget)
-//  static const uint VRT_RATE_2X1 = 1u; // 1 ray per 2x1 block (50% ray budget)
-    static const uint VRT_RATE_1X2 = 2u; // 1 ray per 1x2 block (50% ray budget)
-//  static const uint VRT_RATE_1X2 = 2u; // 1 ray per 1x2 block (50% ray budget)
-    static const uint VRT_RATE_2X2 = 3u; // 1 ray per 2x2 block (25% ray budget)
-//  static const uint VRT_RATE_2X2 = 3u; // 1 ray per 2x2 block (25% ray budget)
-    static const uint VRT_RATE_4X4 = 4u; // 1 ray per 4x4 block (6.25% ray budget)
-//  static const uint VRT_RATE_4X4 = 4u; // 1 ray per 4x4 block (6.25% ray budget)
-    static const uint CACHE_SIZE = 131072u;
-//  static const uint CACHE_SIZE = 131072u;
-    static const float CACHE_CELL_SIZE = 0.5;
-//  static const float CACHE_CELL_SIZE = 0.5;
-    static const float CACHE_NORMAL_THRESHOLD = 0.7;
-//  static const float CACHE_NORMAL_THRESHOLD = 0.7;
-    static const float CACHE_MIN_SAMPLES = 4.0;
-//  static const float CACHE_MIN_SAMPLES = 4.0;
-    static const float CACHE_MAX_SAMPLES = 256.0;
-//  static const float CACHE_MAX_SAMPLES = 256.0;
-    static const float CACHE_EVICTION_AGE = 30.0;
-//  static const float CACHE_EVICTION_AGE = 30.0;
-    static const float CACHE_ROUGHNESS_GATE = 0.3;
-//  static const float CACHE_ROUGHNESS_GATE = 0.3;
 
     // Hardcoded Math Constants (EPSILON_MATH / EPSILON_DOT come from principled_bsdf)
 //  // Hardcoded Math Constants (EPSILON_MATH / EPSILON_DOT come from principled_bsdf)
@@ -296,100 +246,6 @@
 //      seed = uint(pixel.x) * 1973u + uint(pixel.y) * 9277u + uCacheFrameCounter * 26699u;
         seed = wang_hash(seed);
 //      seed = wang_hash(seed);
-    }
-//  }
-
-    uint hashCacheKey(float3 worldPosition, float3 surfaceNormal) {
-//  uint hashCacheKey(float3 worldPosition, float3 surfaceNormal) {
-        int3 cellCoordinate = int3(floor(worldPosition / CACHE_CELL_SIZE));
-//      int3 cellCoordinate = int3(floor(worldPosition / CACHE_CELL_SIZE));
-        uint normalDirectionIndex = 0u;
-//      uint normalDirectionIndex = 0u;
-        float3 absoluteNormal = abs(surfaceNormal);
-//      float3 absoluteNormal = abs(surfaceNormal);
-        if (absoluteNormal.x >= absoluteNormal.y && absoluteNormal.x >= absoluteNormal.z) normalDirectionIndex = surfaceNormal.x > 0.0 ? 0u : 1u;
-//      if (absoluteNormal.x >= absoluteNormal.y && absoluteNormal.x >= absoluteNormal.z) normalDirectionIndex = surfaceNormal.x > 0.0 ? 0u : 1u;
-        else if (absoluteNormal.y >= absoluteNormal.z) normalDirectionIndex = surfaceNormal.y > 0.0 ? 2u : 3u;
-//      else if (absoluteNormal.y >= absoluteNormal.z) normalDirectionIndex = surfaceNormal.y > 0.0 ? 2u : 3u;
-        else normalDirectionIndex = surfaceNormal.z > 0.0 ? 4u : 5u;
-//      else normalDirectionIndex = surfaceNormal.z > 0.0 ? 4u : 5u;
-        uint hashKey = uint(cellCoordinate.x) * 73856093u ^ uint(cellCoordinate.y) * 19349663u ^ uint(cellCoordinate.z) * 83492791u ^ normalDirectionIndex * 6291469u;
-//      uint hashKey = uint(cellCoordinate.x) * 73856093u ^ uint(cellCoordinate.y) * 19349663u ^ uint(cellCoordinate.z) * 83492791u ^ normalDirectionIndex * 6291469u;
-        return wang_hash(hashKey);
-//      return wang_hash(hashKey);
-    }
-//  }
-
-    uint cacheSlot(uint hashKey) {
-//  uint cacheSlot(uint hashKey) {
-        return hashKey & (CACHE_SIZE - 1u);
-//      return hashKey & (CACHE_SIZE - 1u);
-    }
-//  }
-
-    bool readCache(float3 worldPosition, float3 surfaceNormal, out float3 outRadiance) {
-//  bool readCache(float3 worldPosition, float3 surfaceNormal, out float3 outRadiance) {
-        uint hashKey = hashCacheKey(worldPosition, surfaceNormal);
-//      uint hashKey = hashCacheKey(worldPosition, surfaceNormal);
-        uint slotIndex = cacheSlot(hashKey);
-//      uint slotIndex = cacheSlot(hashKey);
-        RadianceCacheEntry entry = cacheEntries[slotIndex];
-//      RadianceCacheEntry entry = cacheEntries[slotIndex];
-        if (asuint(entry.worldPositionAndHashKey.w) != hashKey) return false;
-//      if (asuint(entry.worldPositionAndHashKey.w) != hashKey) return false;
-        if (entry.accumulatedRadianceAndSampleCount.w < CACHE_MIN_SAMPLES) return false;
-//      if (entry.accumulatedRadianceAndSampleCount.w < CACHE_MIN_SAMPLES) return false;
-        float distanceToEntry = length(entry.worldPositionAndHashKey.xyz - worldPosition);
-//      float distanceToEntry = length(entry.worldPositionAndHashKey.xyz - worldPosition);
-        if (distanceToEntry > CACHE_CELL_SIZE * 1.5) return false;
-//      if (distanceToEntry > CACHE_CELL_SIZE * 1.5) return false;
-        if (dot(entry.surfaceNormalAndLastWriteFrame.xyz, surfaceNormal) < CACHE_NORMAL_THRESHOLD) return false;
-//      if (dot(entry.surfaceNormalAndLastWriteFrame.xyz, surfaceNormal) < CACHE_NORMAL_THRESHOLD) return false;
-        outRadiance = entry.accumulatedRadianceAndSampleCount.rgb / entry.accumulatedRadianceAndSampleCount.w;
-//      outRadiance = entry.accumulatedRadianceAndSampleCount.rgb / entry.accumulatedRadianceAndSampleCount.w;
-        return true;
-//      return true;
-    }
-//  }
-
-    void writeCache(float3 worldPosition, float3 surfaceNormal, float3 radiance) {
-//  void writeCache(float3 worldPosition, float3 surfaceNormal, float3 radiance) {
-        uint hashKey = hashCacheKey(worldPosition, surfaceNormal);
-//      uint hashKey = hashCacheKey(worldPosition, surfaceNormal);
-        uint slotIndex = cacheSlot(hashKey);
-//      uint slotIndex = cacheSlot(hashKey);
-        RadianceCacheEntry entry = cacheEntries[slotIndex];
-//      RadianceCacheEntry entry = cacheEntries[slotIndex];
-        uint existingHashKey = asuint(entry.worldPositionAndHashKey.w);
-//      uint existingHashKey = asuint(entry.worldPositionAndHashKey.w);
-        if (existingHashKey == hashKey) {
-//      if (existingHashKey == hashKey) {
-            float sampleCount = min(entry.accumulatedRadianceAndSampleCount.w + 1.0, CACHE_MAX_SAMPLES);
-//          float sampleCount = min(entry.accumulatedRadianceAndSampleCount.w + 1.0, CACHE_MAX_SAMPLES);
-            float blendAlpha = 1.0 / sampleCount;
-//          float blendAlpha = 1.0 / sampleCount;
-            float3 previousAverageRadiance = entry.accumulatedRadianceAndSampleCount.rgb / max(entry.accumulatedRadianceAndSampleCount.w, 1.0);
-//          float3 previousAverageRadiance = entry.accumulatedRadianceAndSampleCount.rgb / max(entry.accumulatedRadianceAndSampleCount.w, 1.0);
-            cacheEntries[slotIndex].accumulatedRadianceAndSampleCount = float4(lerp(previousAverageRadiance, radiance, blendAlpha) * sampleCount, sampleCount);
-//          cacheEntries[slotIndex].accumulatedRadianceAndSampleCount = float4(lerp(previousAverageRadiance, radiance, blendAlpha) * sampleCount, sampleCount);
-            cacheEntries[slotIndex].surfaceNormalAndLastWriteFrame.w = float(uCacheFrameCounter);
-//          cacheEntries[slotIndex].surfaceNormalAndLastWriteFrame.w = float(uCacheFrameCounter);
-        } else {
-//      } else {
-            float entryAge = float(uCacheFrameCounter) - entry.surfaceNormalAndLastWriteFrame.w;
-//          float entryAge = float(uCacheFrameCounter) - entry.surfaceNormalAndLastWriteFrame.w;
-            if (existingHashKey == 0u || entryAge > CACHE_EVICTION_AGE || entry.accumulatedRadianceAndSampleCount.w < 1.0) {
-//          if (existingHashKey == 0u || entryAge > CACHE_EVICTION_AGE || entry.accumulatedRadianceAndSampleCount.w < 1.0) {
-                cacheEntries[slotIndex].accumulatedRadianceAndSampleCount = float4(radiance, 1.0);
-//              cacheEntries[slotIndex].accumulatedRadianceAndSampleCount = float4(radiance, 1.0);
-                cacheEntries[slotIndex].worldPositionAndHashKey = float4(worldPosition, asfloat(hashKey));
-//              cacheEntries[slotIndex].worldPositionAndHashKey = float4(worldPosition, asfloat(hashKey));
-                cacheEntries[slotIndex].surfaceNormalAndLastWriteFrame = float4(surfaceNormal, float(uCacheFrameCounter));
-//              cacheEntries[slotIndex].surfaceNormalAndLastWriteFrame = float4(surfaceNormal, float(uCacheFrameCounter));
-            }
-//          }
-        }
-//      }
     }
 //  }
 
@@ -1093,165 +949,6 @@
     }
 //  }
 
-    // Variable Rate Tracing (VRT) rate classification and temporal allocation.
-//  // Variable Rate Tracing (VRT) rate classification and temporal allocation.
-    // The rate encodes how many pixels share a single traced ray: 1x1 spends the full ray budget,
-//  // The rate encodes how many pixels share a single traced ray: 1x1 spends the full ray budget,
-    // 4x4 spends 1/16th of it, and the remaining pixels in a tile live off the ReSTIR history instead.
-//  // 4x4 spends 1/16th of it, and the remaining pixels in a tile live off the ReSTIR history instead.
-    uint classifyPixelTracingRate(float3 geometricNormal, float roughness, float metallic, float transmission, float emissive) {
-//  uint classifyPixelTracingRate(float3 geometricNormal, float roughness, float metallic, float transmission, float emissive) {
-        if (uVRTEnabled == 0) {
-//      if (uVRTEnabled == 0) {
-            return VRT_RATE_1X1;
-//          return VRT_RATE_1X1;
-        }
-//      }
-
-        // Specular reflections, glass transmission and smooth surfaces carry high-frequency detail: full rate.
-//      // Specular reflections, glass transmission and smooth surfaces carry high-frequency detail: full rate.
-        if (metallic > 0.1 || transmission > 0.0 || roughness < 0.25) {
-//      if (metallic > 0.1 || transmission > 0.0 || roughness < 0.25) {
-            return VRT_RATE_1X1;
-//          return VRT_RATE_1X1;
-        }
-//      }
-
-        // Direct emitters: full rate.
-//      // Direct emitters: full rate.
-        if (emissive > 0.0) {
-//      if (emissive > 0.0) {
-            return VRT_RATE_1X1;
-//          return VRT_RATE_1X1;
-        }
-//      }
-
-        // Planar diffuse geometry (floors, walls, ceilings) tolerates the coarsest rate.
-//      // Planar diffuse geometry (floors, walls, ceilings) tolerates the coarsest rate.
-        bool isCardinalPlane = (abs(geometricNormal.x) > 0.95 || abs(geometricNormal.y) > 0.95 || abs(geometricNormal.z) > 0.95);
-//      bool isCardinalPlane = (abs(geometricNormal.x) > 0.95 || abs(geometricNormal.y) > 0.95 || abs(geometricNormal.z) > 0.95);
-
-        if (roughness >= 0.5 && isCardinalPlane) {
-//      if (roughness >= 0.5 && isCardinalPlane) {
-            return VRT_RATE_4X4;
-//          return VRT_RATE_4X4;
-        }
-//      }
-
-        if (roughness >= 0.35) {
-//      if (roughness >= 0.35) {
-            return VRT_RATE_2X2;
-//          return VRT_RATE_2X2;
-        }
-//      }
-
-        if (abs(geometricNormal.y) > 0.9) {
-//      if (abs(geometricNormal.y) > 0.9) {
-            return VRT_RATE_2X1;
-//          return VRT_RATE_2X1;
-        }
-//      }
-
-        return VRT_RATE_2X2;
-//      return VRT_RATE_2X2;
-    }
-//  }
-
-    // Rotates which pixel inside a tile owns the ray this frame, so every pixel is refreshed over time.
-//  // Rotates which pixel inside a tile owns the ray this frame, so every pixel is refreshed over time.
-    bool isPixelActiveForVRT(uint pixelX, uint pixelY, uint rate, uint frameIndex) {
-//  bool isPixelActiveForVRT(uint pixelX, uint pixelY, uint rate, uint frameIndex) {
-        if (rate == VRT_RATE_2X1) {
-//      if (rate == VRT_RATE_2X1) {
-            uint tileId = pixelX / 2u;
-//          uint tileId = pixelX / 2u;
-            uint activeOffset = (frameIndex + tileId) % 2u;
-//          uint activeOffset = (frameIndex + tileId) % 2u;
-            return (pixelX % 2u) == activeOffset;
-//          return (pixelX % 2u) == activeOffset;
-        }
-//      }
-        if (rate == VRT_RATE_1X2) {
-//      if (rate == VRT_RATE_1X2) {
-            uint tileId = pixelY / 2u;
-//          uint tileId = pixelY / 2u;
-            uint activeOffset = (frameIndex + tileId) % 2u;
-//          uint activeOffset = (frameIndex + tileId) % 2u;
-            return (pixelY % 2u) == activeOffset;
-//          return (pixelY % 2u) == activeOffset;
-        }
-//      }
-        if (rate == VRT_RATE_2X2) {
-//      if (rate == VRT_RATE_2X2) {
-            uint tileX = pixelX / 2u;
-//          uint tileX = pixelX / 2u;
-            uint tileY = pixelY / 2u;
-//          uint tileY = pixelY / 2u;
-            uint subPixel = (pixelY % 2u) * 2u + (pixelX % 2u);
-//          uint subPixel = (pixelY % 2u) * 2u + (pixelX % 2u);
-            uint dither = (tileX * 3u + tileY * 7u) % 4u;
-//          uint dither = (tileX * 3u + tileY * 7u) % 4u;
-            uint activeSub = (frameIndex + dither) % 4u;
-//          uint activeSub = (frameIndex + dither) % 4u;
-            return subPixel == activeSub;
-//          return subPixel == activeSub;
-        }
-//      }
-        if (rate == VRT_RATE_4X4) {
-//      if (rate == VRT_RATE_4X4) {
-            uint tileX = pixelX / 4u;
-//          uint tileX = pixelX / 4u;
-            uint tileY = pixelY / 4u;
-//          uint tileY = pixelY / 4u;
-            uint subPixel = (pixelY % 4u) * 4u + (pixelX % 4u);
-//          uint subPixel = (pixelY % 4u) * 4u + (pixelX % 4u);
-            uint dither = (tileX * 7u + tileY * 11u) % 16u;
-//          uint dither = (tileX * 7u + tileY * 11u) % 16u;
-            uint activeSub = (frameIndex * 3u + dither) % 16u;
-//          uint activeSub = (frameIndex * 3u + dither) % 16u;
-            return subPixel == activeSub;
-//          return subPixel == activeSub;
-        }
-//      }
-        return true;
-//      return true;
-    }
-//  }
-
-    // Heatmap colours matching the Experiment001 legend: red 1x1, yellow 2x1/1x2, green 2x2, blue 4x4.
-//  // Heatmap colours matching the Experiment001 legend: red 1x1, yellow 2x1/1x2, green 2x2, blue 4x4.
-    float3 visualizeTracingRate(uint rate, bool isActiveTrace) {
-//  float3 visualizeTracingRate(uint rate, bool isActiveTrace) {
-        float3 heatColor = float3(0.9, 0.15, 0.15);
-//      float3 heatColor = float3(0.9, 0.15, 0.15);
-        if (rate == VRT_RATE_2X1 || rate == VRT_RATE_1X2) {
-//      if (rate == VRT_RATE_2X1 || rate == VRT_RATE_1X2) {
-            heatColor = float3(0.95, 0.85, 0.1);
-//          heatColor = float3(0.95, 0.85, 0.1);
-        } else if (rate == VRT_RATE_2X2) {
-//      } else if (rate == VRT_RATE_2X2) {
-            heatColor = float3(0.1, 0.85, 0.25);
-//          heatColor = float3(0.1, 0.85, 0.25);
-        } else if (rate == VRT_RATE_4X4) {
-//      } else if (rate == VRT_RATE_4X4) {
-            heatColor = float3(0.15, 0.55, 1.0);
-//          heatColor = float3(0.15, 0.55, 1.0);
-        }
-//      }
-        if (isActiveTrace) {
-//      if (isActiveTrace) {
-            heatColor = min(heatColor + float3(0.3, 0.3, 0.3), float3(1.0));
-//          heatColor = min(heatColor + float3(0.3, 0.3, 0.3), float3(1.0));
-        } else {
-//      } else {
-            heatColor *= 0.55;
-//          heatColor *= 0.55;
-        }
-//      }
-        return heatColor;
-//      return heatColor;
-    }
-//  }
     // Stochastic Importance Sampling: chooses a secondary ray direction by first stochastically picking a lobe — Fresnel-weighted specular, diffuse, or transmission — then sampling that lobe according to its matching BSDF PDF: GGX half-vectors for specular reflection and refraction, a cosine-weighted hemisphere for diffuse. Concentrating samples where the integrand is large minimizes Monte Carlo variance. It also resolves Walter-style microfacet refraction with a total-internal-reflection fallback, returns the path throughput f·cos θ / pdf folded into a single attenuation, and flags delta (perfectly specular/transmissive) bounces so the integrator skips Next Event Estimation on them.
 //  // Stochastic Importance Sampling: chooses a secondary ray direction by first stochastically picking a lobe — Fresnel-weighted specular, diffuse, or transmission — then sampling that lobe according to its matching BSDF PDF: GGX half-vectors for specular reflection and refraction, a cosine-weighted hemisphere for diffuse. Concentrating samples where the integrand is large minimizes Monte Carlo variance. It also resolves Walter-style microfacet refraction with a total-internal-reflection fallback, returns the path throughput f·cos θ / pdf folded into a single attenuation, and flags delta (perfectly specular/transmissive) bounces so the integrator skips Next Event Estimation on them.
     bool scatterPrincipled(Ray incomingRay, RayHitResult hitResult, Material material, float pathRoughnessFloor, bool isPrimaryHit, out float3 outAlbedo, out float outRoughness, out float outMetallic, out float outTransmission, out float3 outShadingNormal, out float3 outEmission, out float3 outScatteredDirection, out float3 outAttenuation, out float outPdf, out bool outIsDelta) {
@@ -2301,29 +1998,6 @@
             // (which is often a 1.0 placeholder on textured materials and used to poison the anneal).
 //          // (which is often a 1.0 placeholder on textured materials and used to poison the anneal).
 
-            if (depth >= 1 && uCacheBlendFactor > 0.0 && max(material.roughness, pathRoughness) > CACHE_ROUGHNESS_GATE && material.transmission < 0.5) {
-//          if (depth >= 1 && uCacheBlendFactor > 0.0 && max(material.roughness, pathRoughness) > CACHE_ROUGHNESS_GATE && material.transmission < 0.5) {
-                float3 cachedRadiance;
-//              float3 cachedRadiance;
-                if (readCache(hitPoint, rayHitResult.hitSurfaceNormal, cachedRadiance)) {
-//              if (readCache(hitPoint, rayHitResult.hitSurfaceNormal, cachedRadiance)) {
-                    float depthFactor = clamp(float(depth - 1) / 3.0, 0.0, 1.0);
-//                  float depthFactor = clamp(float(depth - 1) / 3.0, 0.0, 1.0);
-                    float blendWeight = uCacheBlendFactor * lerp(0.3, 0.9, depthFactor);
-//                  float blendWeight = uCacheBlendFactor * lerp(0.3, 0.9, depthFactor);
-                    if (rand() < blendWeight) {
-//                  if (rand() < blendWeight) {
-                        accumulatedColor += attenuation * cachedRadiance;
-//                      accumulatedColor += attenuation * cachedRadiance;
-                        break;
-//                      break;
-                    }
-//                  }
-                }
-//              }
-            }
-//          }
-
             // Early Neural Radiance Cache termination: on cacheable secondary bounces, resolve only emission and
 //          // Early Neural Radiance Cache termination: on cacheable secondary bounces, resolve only emission and
             // un-annealed ORM so NRC matches nrc_gather_cs.slang's exact cacheability predicate and avoids wasted
@@ -2453,8 +2127,6 @@
 
             accumulatedColor += attenuation * emission;
 //          accumulatedColor += attenuation * emission;
-            float3 bounceDirectRadiance = emission;
-//          float3 bounceDirectRadiance = emission;
 
             // Emitters end the path here. A rejected BSDF sample only ends the indirect path: direct lighting below is an
 //          // Emitters end the path here. A rejected BSDF sample only ends the indirect path: direct lighting below is an
@@ -2541,8 +2213,6 @@
 //                              }
                                 accumulatedColor += attenuation * directLight;
 //                              accumulatedColor += attenuation * directLight;
-                                bounceDirectRadiance += directLight;
-//                              bounceDirectRadiance += directLight;
                             }
 //                          }
                         }
@@ -2553,19 +2223,6 @@
 //                  skipNEE = true;
                 }
 //              }
-            }
-//          }
-
-            // Variable Rate Tracing heatmap overlay (only classified when the visualization toggle is active).
-//          // Variable Rate Tracing heatmap overlay (only classified when the visualization toggle is active).
-            if (depth == 0 && (uVRTVisualize != 0)) {
-//          if (depth == 0 && (uVRTVisualize != 0)) {
-                uint vrtRate = classifyPixelTracingRate(rayHitResult.hitSurfaceNormal, roughness, metallic, transmission, maxVec3(emission));
-//              uint vrtRate = classifyPixelTracingRate(rayHitResult.hitSurfaceNormal, roughness, metallic, transmission, maxVec3(emission));
-                bool isActiveTrace = isPixelActiveForVRT(uint(pixelCoordinates.x), uint(pixelCoordinates.y), vrtRate, uCacheFrameCounter);
-//              bool isActiveTrace = isPixelActiveForVRT(uint(pixelCoordinates.x), uint(pixelCoordinates.y), vrtRate, uCacheFrameCounter);
-                accumulatedColor = lerp(accumulatedColor, visualizeTracingRate(vrtRate, isActiveTrace) * 2.5, 0.75);
-//              accumulatedColor = lerp(accumulatedColor, visualizeTracingRate(vrtRate, isActiveTrace) * 2.5, 0.75);
             }
 //          }
 
@@ -2709,19 +2366,10 @@
 //                      }
                         accumulatedColor += attenuation * directLight;
 //                      accumulatedColor += attenuation * directLight;
-                        bounceDirectRadiance += directLight;
-//                      bounceDirectRadiance += directLight;
                     }
 //                  }
                 }
 //              }
-            }
-//          }
-
-            if (depth >= 1 && uCacheBlendFactor > 0.0 && !scatterIsDelta) {
-//          if (depth >= 1 && uCacheBlendFactor > 0.0 && !scatterIsDelta) {
-                writeCache(hitPoint, rayHitResult.hitSurfaceNormal, bounceDirectRadiance);
-//              writeCache(hitPoint, rayHitResult.hitSurfaceNormal, bounceDirectRadiance);
             }
 //          }
 
